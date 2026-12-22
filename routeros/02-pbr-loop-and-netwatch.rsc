@@ -37,6 +37,9 @@
 # Optional: permanently exempt an internal server's remote SSH/VPN TCP ports:
 # /ip/firewall/raw/add chain=prerouting in-interface=bridge protocol=tcp src-address=192.168.88.100 src-port=22,443 action=accept comment="transit-exempt-server-mgmt" place-before=[find comment="transit-exempt-src"]
 /ip/firewall/raw/add chain=prerouting in-interface=bridge protocol=tcp src-address-list=transit_clients dst-address-type=!local dst-address-list=!transit_bypass_dst dst-port=!53 action=notrack disabled=yes comment="transit-loop: notrack outbound TCP" place-before=[find comment="defconf: accept everything else from LAN"]
+# Track Linux host management/update traffic on vlan10-transit (must sit BEFORE notrack return rules!)
+# Prevents asymmetric conntrack drops when managing the transit box via 10.254.10.2 (dedicated port mode).
+/ip/firewall/raw/add chain=prerouting in-interface=vlan10-transit src-address=10.254.10.2 action=accept comment="transit-mgmt: track host on vlan10" place-before=[find comment="transit-mgmt: allow vlan10"]
 /ip/firewall/raw/add chain=prerouting in-interface=vlan10-transit protocol=tcp dst-address=192.168.88.0/24 action=notrack disabled=yes comment="transit-loop: notrack return TCP from vlan10" place-before=[find comment="transit-mgmt: allow vlan10"]
 
 # 4. IPv4 mangle
@@ -56,6 +59,7 @@
 # 5. IPv6 raw
 /ipv6/firewall/raw/add chain=prerouting in-interface=bridge src-mac-address=00:00:5E:00:53:02 action=accept comment="transit-exempt-mac6" place-before=[find comment="defconf: accept everything else from LAN"]
 /ipv6/firewall/raw/add chain=prerouting in-interface=bridge protocol=tcp src-address-list=transit_clients6 dst-address-type=!local dst-address=!fc00::/7 dst-port=!53 action=notrack disabled=yes comment="transit-loop: notrack outbound TCP6" place-before=[find comment="defconf: accept everything else from LAN"]
+/ipv6/firewall/raw/add chain=prerouting in-interface=vlan10-transit src-address=fd10:beef:10::2/128 action=accept comment="transit-mgmt: track host on vlan106" place-before=[find comment="transit-mgmt: allow vlan106"]
 /ipv6/firewall/raw/add chain=prerouting in-interface=vlan10-transit protocol=tcp action=notrack disabled=yes comment="transit-loop: notrack return TCP6 from vlan10" place-before=[find comment="transit-mgmt: allow vlan106"]
 
 # 6. IPv6 mangle (dynamic IPv6-PD safe — zero hardcoded ISP prefix!)

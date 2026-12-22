@@ -1,12 +1,12 @@
 [Unit]
-Description=Enable multi-core RPS on eth0 for 1G software forwarding
-After=network-online.target
+Description=Tune NIC IRQ/RPS core split, coalescing, flow control, and offloads for PBR transit
+After=network-online.target irqbalance.service
+Wants=network-online.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# Mask "f" enables RPS across 4 CPU cores (0-3); adjust for your core count.
-ExecStart=/bin/sh -c "echo f > /sys/class/net/eth0/queues/rx-0/rps_cpus; echo 4096 > /sys/class/net/eth0/queues/rx-0/rps_flow_cnt; echo 32768 > /proc/sys/net/core/rps_sock_flow_entries"
+ExecStart=/usr/local/sbin/pbr-transit-nic-tune.sh
 
 [Install]
 WantedBy=multi-user.target

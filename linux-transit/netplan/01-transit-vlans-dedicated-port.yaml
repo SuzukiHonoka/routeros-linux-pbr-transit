@@ -1,0 +1,61 @@
+# Sanitized Netplan config for a dedicated off-bridge RouterOS port (recommended)
+#
+# Use this variant when the Linux transit box is plugged directly into a
+# dedicated RouterOS Ethernet port (removed from bridge) carrying only
+# tagged VLAN 10 (LAN-side) and VLAN 20 (WAN-side):
+#   - Eliminates L2 switch hops and bridge VLAN flooding.
+#   - Parent eth0 operates as a clean L2 trunk (no untagged IP, no RA).
+#   - eth0.10 (10.254.10.2/30) provides both transit table 100 and host
+#     management/outbound connectivity (main default route metric 100 + DNS).
+#
+# Pair with the host-tracking raw rules in routeros/02-pbr-loop-and-netwatch.rsc
+# and the pref-95 source-policy rules in linux-transit/scripts/transit-setup.sh.
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    eth0:
+      dhcp4: false
+      dhcp6: false
+      accept-ra: false
+  vlans:
+    eth0.10:
+      id: 10
+      link: eth0
+      dhcp4: false
+      dhcp6: false
+      accept-ra: false
+      addresses:
+        - "10.254.10.2/30"
+        - "fd10:beef:10::2/64"
+      routes:
+        # Host management & outbound updates via RouterOS vlan10-transit
+        - to: "default"
+          via: "10.254.10.1"
+          metric: 100
+        # Isolated transit return table (eth0.20 -> eth0.10)
+        - to: "0.0.0.0/0"
+          via: "10.254.10.1"
+          table: 100
+        - to: "::/0"
+          via: "fd10:beef:10::1"
+          table: 100
+      nameservers:
+        addresses: [1.1.1.1, 8.8.8.8]
+    eth0.20:
+      id: 20
+      link: eth0
+      dhcp4: false
+      dhcp6: false
+      accept-ra: false
+      addresses:
+        - "10.254.20.2/30"
+        - "fd10:beef:20::2/64"
+      routes:
+        # Isolated transit forward table (eth0.10 -> eth0.20)
+        - to: "0.0.0.0/0"
+          via: "10.254.20.1"
+          table: 200
+        - to: "::/0"
+          via: "fd10:beef:20::1"
+          table: 200

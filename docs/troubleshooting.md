@@ -39,5 +39,35 @@ Real-world issues encountered while deploying and verifying this architecture on
 - **Fix:** `transit-setup.sh` uses `ip -N` (numeric table IDs) when checking whether rules already exist.
 
 ### 8. Single-Core Softirq Bottleneck on ARM SBCs Near 1 Gbps
-- **Symptom:** Throughput caps around ~500–650 Mbps while `cpu0` hits 100% `%soft` in `mpstat -P ALL 1`.
-- **Fix:** `pbr-transit-rps.service` writes `f` (all 4 cores) to `/sys/class/net/eth0/queues/rx-0/rps_cpus`, spreading packet processing across all Cortex-A53 cores.
+- **Symptom:** Throughput caps around ~430 Mbps while one CPU core saturates `%soft` in `mpstat -P ALL 1`.
+- **Fix:** `pbr-transit-rps.service` runs `nic-tune.sh`, isolating NIC hardirq/NAPI onto a dedicated core (e.g. `CPU3`, mask `8`) and steering RPS softirqs across the remaining cores (`rps_cpus=7`), which empirically outperforms both `rps=0` and `rps=f`.
+
+### 9. SSH or Outbound `apt`/DNS Breaks When Managing the Box at `10.254.10.2` (Dedicated Port Mode)
+- **Symptom:** After moving the transit box off `bridge` to a dedicated RouterOS port, `ping 10.254.10.2` works, but SSH from LAN (`192.168.88.0/24 → 10.254.10.2`) hangs after handshake or outbound DNS to LAN fails.
+- **Root Cause:** Two subtle interactions:
+  1. On RouterOS, the `notrack return TCP/UDP from vlan10` rule matches `in-interface=vlan10-transit dst-address=192.168.88.0/24` — which accidentally `notrack`s return packets originating from the Linux host itself (`src-address=10.254.10.2`), causing asymmetric conntrack state (`SYN_SENT` / `invalid` drops).
+  2. On Linux, if a secondary interface (e.g. Wi-Fi fallback) holds a connected `192.168.88.0/24` route in `main`, replies from `10.254.10.2` exit the wrong interface.
+- **Fix:**
+  1. Place `action=accept in-interface=vlan10-transit src-address=10.254.10.2` (and IPv6 `fd10:beef:10::2/128`) **before** the `notrack return` rules in RouterOS `raw` (`02-pbr-loop-and-netwatch.rsc`).
+  2. Keep the `pref 95 from 10.254.10.2/32 lookup 100` (and IPv6 `fd10:beef:10::2/128`) rules with connected `/30` & `/64` routes in `transit-setup.sh`.
+
+### 10. `irqbalance` Undoes Manual IRQ Pinning After Reboot
+- **Symptom:** NIC IRQ pinning works initially, but after a reboot `eth0` shifts to a different Linux virtual IRQ number (e.g. `21 → 25`) and `irqbalance` moves it onto an RPS worker core.
+- **Fix:** Never hardcode `--banirq=<num>`. Instead, let `nic-tune.sh` resolve the live IRQ dynamically from `/proc/interrupts`, and configure `/etc/default/irqbalance` to ban by **driver name** (`IRQBALANCE_ARGS="--banmod=<driver>"`) plus `IRQBALANCE_BANNED_CPULIST=3`.
+
+### 11. Hardware RX FIFO Overflows (`mmc_rx_fifo_overflow`) & Retransmits on `stmmac` ARM SBCs
+- **Symptom:** Single-direction `iperf3` reaches ~900 Mbps, but simultaneous RX+TX inline forwarding (`eth0.10 ↔ eth0.20`) plateaus around ~440 Mbps with heavy TCP retransmits even though CPUs still show >50% idle, and `ethtool -S eth0` shows `mmc_rx_fifo_overflow` rising 1:1 with retransmits.
+- **Root Cause:** SoC GMACs like Amlogic `meson8b-dwmac` (`stmmac`) have a tiny hardware RX FIFO (`4–8 KB`), high default RX coalescing (`~246 µs`), and no hardware TSO — so `GRO` aggregates ~64 KB super-packets that software `GSO` bursts out TX, starving concurrent RX DMA.
+- **Fix:** `nic-tune.sh` enables 802.3x flow control (paired with `tx-flow-control=auto rx-flow-control=auto` on the dedicated RouterOS port), drops `rx-usecs` to `25` (`~24 µs`), disables `gro`/`gso`/`tso` on `eth0` and VLAN sub-interfaces, switches to `pfifo_fast`, and raises `net.core.netdev_budget=600` (`99-pbr-transit.conf`).
+
+### 12. Running `netplan apply` Silently Wipes `ip rule`s and Breaks IPv6/IPv4 Transit
+- **Symptom:** After running `sudo netplan apply`, `healthz` still returned `200 OK` (on older setups), `ping6` to the internet still worked (ICMP bypasses the loop), but all forwarded IPv6 TCP/UDP timed out and `ip6tables` `FORWARD` drop counters climbed (`IN=eth0.10 OUT=eth0` or `wlan0`).
+- **Root Cause:** `netplan apply` reloads `systemd-networkd`, which flushes dynamic `ip rule`s added only by an external shell script (`transit-setup.sh`), causing `eth0.10` packets to fall back to the `main` routing table instead of `table 200`. Note also that Netplan's native `routing-policy:` schema does **not** emit `IncomingInterface=`, so never put a bare `from: 0.0.0.0/0` or `::/0` policy rule in Netplan YAML.
+- **Fix (2 layers):**
+  1. Install the `systemd-networkd` drop-ins (`linux-transit/networkd/10-netplan-eth0.{10,20}.network.d/10-transit-policy.conf`) with explicit `IncomingInterface=eth0.10` / `eth0.20` and `Family=both` so `systemd-networkd` itself maintains the `ip rule`s across every `netplan apply` and reload.
+  2. `healthz.py` now explicitly checks `rules_v4` and `rules_v6` (`ip -N -4/-6 rule show`) and returns `HTTP 503` if policy rules ever disappear, ensuring RouterOS Netwatch fails open automatically.
+
+### 13. L2 mDNS / AirPlay / HomePod Discovery Breaks on a Pure Off-Bridge Port
+- **Symptom:** After moving the transit box to an off-bridge RouterOS port (and turning off Wi-Fi), L2 discovery tools (Avahi / AirPlay / HomePod) on the Linux box can no longer discover devices on the `192.168.88.0/24` LAN.
+- **Root Cause:** mDNS (`224.0.0.251:5353`, `TTL=1`) does not cross L3 routed boundaries.
+- **Fix:** Use the **hybrid port** mode (`routeros/01-transit-vlans.rsc`, Option C): keep the dedicated port on `bridge` (`pvid=1`, `hw=yes`), pin VLAN `10` & `20` strictly to `tagged=bridge,<port>` in `/interface/bridge/vlan`, and enable `bridge vlan-filtering=yes` (hardware-offloaded). The Linux box keeps native wired 1G L2 LAN access (`192.168.88.2`) for mDNS/AirPlay while VLAN 10/20 never flood to your switch.

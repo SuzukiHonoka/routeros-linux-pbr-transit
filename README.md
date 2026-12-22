@@ -4,7 +4,7 @@ A production-tested, remote-safe architecture for inserting a **single-port Linu
 
 - Keeping **MikroTik RouterOS 7** in 100% control of **WAN dialing (PPPoE/DHCP), NAT/port-forwards, DHCPv4, dynamic IPv6-PD / SLAAC / RA, DNS redirect, and firewall**.
 - Requiring **zero double NAT** and **zero physical rewiring** (works over a single 1 Gbps Ethernet port using two VLANs — even through an L2 switch with 802.1Q pass-through).
-- Achieving **~900–940 Mbps unidirectional throughput** on a single 1 Gbps NIC (1G Ethernet is **full-duplex**: 1G RX + 1G TX simultaneously across the two VLANs).
+- Achieving **~650–940 Mbps unidirectional throughput** on a single 1 Gbps NIC depending on NIC/SoC DMA hardware (1G Ethernet is **full-duplex**: 1G RX + 1G TX simultaneously across the two VLANs; see [Performance Tuning](#performance-tuning--hardware-notes)).
 - Surviving **dynamic ISP IPv6 prefix rotations automatically** with **zero scripts** (interface-based policy routing with `::/0`).
 - Providing **5-layer automated remote failsafe** (automatic RouterOS Netwatch fail-open to direct FastTrack routing in ~15 seconds if the Linux box freezes, reboots, or disables its module).
 
@@ -83,14 +83,20 @@ flowchart LR
 │   ├── 04-optional-udp-loop.rsc     # Step 4 (Optional): Extend PBR loop to non-management UDP (QUIC, WireGuard, etc.)
 │   └── 99-emergency-bypass.rsc      # Emergency <2s fail-open bypass & cleanup commands
 └── linux-transit/
-    ├── netplan/01-transit-vlans.yaml
+    ├── netplan/
+    │   ├── 01-transit-vlans.yaml                 # Shared-bridge or hybrid vlan-filtering mode (untagged LAN + VLAN 10/20)
+    │   └── 01-transit-vlans-dedicated-port.yaml  # Pure off-bridge trunk mode (no untagged LAN IP)
+    ├── networkd/
+    │   ├── 10-netplan-eth0.10.network.d/10-transit-policy.conf  # Netplan-safe systemd-networkd iif policy rules
+    │   └── 10-netplan-eth0.20.network.d/10-transit-policy.conf
     ├── sysctl/99-pbr-transit.conf
     ├── scripts/
     │   ├── transit-setup.sh         # Idempotent numeric ip -N policy rules + iptables/ip6tables FORWARD/INPUT
-    │   └── healthz.py               # HTTP health endpoint for RouterOS Netwatch (port 8099)
+    │   ├── nic-tune.sh              # Dynamic IRQ/RPS split, stmmac coalescing, 802.3x flow control, GRO/GSO & qdisc
+    │   └── healthz.py               # HTTP health endpoint for RouterOS Netwatch (verifies fwd, VLANs, module, IP rules)
     ├── systemd/
     │   ├── pbr-transit-fw.service
-    │   ├── pbr-transit-rps.service  # Multi-core RPS steering for ARM SBCs
+    │   ├── pbr-transit-rps.service  # Runs nic-tune.sh after network-online & irqbalance
     │   ├── pbr-transit-healthz.service
     │   ├── nf-preface.service       # Optional module loader service
     │   └── watchdog.conf            # Hardware watchdog drop-in
@@ -104,17 +110,19 @@ flowchart LR
 > **Before starting:** Save a RouterOS binary backup (`/system/backup/save name=pre-transit dont-encrypt=yes`) and text export (`/export file=pre-transit`), and always use **RouterOS Safe Mode (`Ctrl+X`)** when editing remotely.
 
 ### Phase 1: Prepare the Linux Transit Box (Zero Impact on Live Traffic)
-1. Edit placeholders in `linux-transit/netplan/01-transit-vlans.yaml` (NIC name, management IP) and apply:
+1. Edit placeholders in `linux-transit/netplan/01-transit-vlans.yaml` (NIC name, management IP), install the `systemd-networkd` policy-rule drop-ins (so `netplan apply` never wipes `ip rule`s), and apply:
    ```bash
    sudo cp /etc/netplan/01-transit-vlans.yaml /etc/netplan/01-transit-vlans.yaml.bak 2>/dev/null || true
    sudo install -m 600 linux-transit/netplan/01-transit-vlans.yaml /etc/netplan/01-transit-vlans.yaml
+   sudo cp -r linux-transit/networkd/* /etc/systemd/network/
    sudo netplan generate && sudo netplan apply
    ```
-2. Install sysctl tuning, policy routing/firewall script, health endpoint, RPS, and watchdog:
+2. Install sysctl tuning, policy routing/firewall script, NIC/IRQ tuning script, health endpoint, systemd units, and watchdog:
    ```bash
    sudo install -m 644 linux-transit/sysctl/99-pbr-transit.conf /etc/sysctl.d/99-pbr-transit.conf
    sudo sysctl --system
    sudo install -m 755 linux-transit/scripts/transit-setup.sh /usr/local/sbin/pbr-transit-setup.sh
+   sudo install -m 755 linux-transit/scripts/nic-tune.sh /usr/local/sbin/pbr-transit-nic-tune.sh
    sudo install -m 755 linux-transit/scripts/healthz.py /usr/local/bin/pbr-transit-healthz.py
    sudo install -m 644 linux-transit/systemd/pbr-transit-*.service /etc/systemd/system/
    sudo mkdir -p /etc/systemd/system.conf.d
@@ -122,6 +130,7 @@ flowchart LR
    sudo systemctl daemon-reload
    sudo systemctl enable --now pbr-transit-fw.service pbr-transit-rps.service pbr-transit-healthz.service
    ```
+   *(If `irqbalance` is installed, reserve the NIC hardirq core and ban the NIC driver by name so Linux IRQ renumbering across reboots cannot undo pinning — see [Performance Tuning](#performance-tuning--hardware-notes).)*
 3. *(Optional, if using `nf_preface`)*: Build/install `nf_preface.ko`, install `linux-transit/modprobe/nf_preface.conf.example` to `/etc/modprobe.d/nf_preface.conf` (keeping `observe_only=1` during canary testing, `oif=eth0.20`), and enable `nf-preface.service`.
 4. Verify locally on the Linux box:
    ```bash
@@ -155,6 +164,42 @@ flowchart LR
    ```rsc
    /system/scheduler/remove [find name="transit-deadman"]
    ```
+
+---
+
+## Performance Tuning & Hardware Notes
+
+### Dedicated RouterOS Port Options (Recommended When On-Site)
+While the loop works cleanly over `bridge` through an existing switch, plugging the Linux box directly into a free RouterOS port (e.g. `ether6`) eliminates the switch hop and prevents VLAN 10/20 frames from flooding onto LAN switch ports. Pick the mode that fits your Linux box:
+
+- **Hybrid Port via Hardware-Offloaded `bridge vlan-filtering=yes` (Best if the Linux box also runs L2 LAN services like mDNS / AirPlay / HomePod / Samba / Kodi):**
+  1. Keep `ether6` on `bridge` (`pvid=1`, `hw=yes`), enable `tx-flow-control=auto rx-flow-control=auto` on `ether6`, and keep `vlan10-transit` / `vlan20-transit` parented on `bridge`.
+  2. Add `/interface/bridge/vlan` entries restricting `vlan-ids=10` and `vlan-ids=20` strictly to `tagged=bridge,ether6`, then enable `/interface/bridge/set bridge vlan-filtering=yes` (one-time ~1s L2 blip, then 100% switch-chip hardware-offloaded with `H` flag).
+  3. On Linux, keep `linux-transit/netplan/01-transit-vlans.yaml` so `eth0` stays natively on the `192.168.88.0/24` L2 LAN at wired 1 Gbps (`192.168.88.2`, mDNS/AirPlay work with Wi-Fi off) while VLAN 10/20 stay isolated strictly to `ether6`.
+- **Pure Off-Bridge Trunk (Simplest if the Linux box is transit-only with no L2 LAN services):**
+  1. Remove `ether6` from `bridge`, enable `tx-flow-control=auto rx-flow-control=auto`, and parent `vlan10-transit` / `vlan20-transit` directly on `ether6`.
+  2. Keep the `transit-mgmt: track host on vlan10` / `vlan106` `raw` `accept` rules **ahead** of the `notrack return` rules (`routeros/02-pbr-loop-and-netwatch.rsc`) so SSH and outbound `apt`/DNS from `10.254.10.2` remain symmetrically tracked.
+  3. On Linux, use `linux-transit/netplan/01-transit-vlans-dedicated-port.yaml` (`eth0` becomes a clean trunk; manage the box via `10.254.10.2`).
+
+### IRQ/RPS Core Split & Single-NIC SBC Tuning (`nic-tune.sh`)
+On single-queue ARM64 SBCs (such as Amlogic S905D `meson8b-dwmac` / `stmmac`), default settings often cap inline simultaneous RX+TX forwarding around ~285 Mbps single-stream / ~440 Mbps multi-stream due to **hardware RX FIFO overflows (`mmc_rx_fifo_overflow`)** and single-core softirq contention. Five targeted adjustments lifted verified full-loop throughput by **+98% single-stream (`285 → 564 Mbps`)** and **+46% multi-stream (`444 → ~650 Mbps`, ~1.3 Gbps aggregate RX+TX)**:
+
+1. **Separate hardirq from RPS softirq (and guard against `irqbalance`):**
+   - `nic-tune.sh` dynamically resolves the NIC IRQ from `/proc/interrupts` (important because ARM virtual IRQ numbers can shift across reboots), pins hardirq/NAPI to `CPU3` (`mask 8`), and steers RPS softirqs to `CPU0–2` (`rps_cpus=7`, beating both `rps=f` and `rps=0`).
+   - In `/etc/default/irqbalance`, ban the NIC driver by module name (not hardcoded IRQ number) and reserve the hardirq core:
+     ```bash
+     DRV=$(basename "$(readlink -f /sys/class/net/eth0/device/driver)")
+     printf 'IRQBALANCE_BANNED_CPULIST=3\nIRQBALANCE_ARGS="--banmod=%s"\n' "$DRV" | sudo tee -a /etc/default/irqbalance
+     sudo systemctl restart irqbalance
+     ```
+2. **802.3x Pause Flow Control (Dedicated Port Only):**
+   - Enabling `rx on tx on` on the Linux NIC + `tx-flow-control=auto rx-flow-control=auto` on the dedicated RouterOS port lets the SBC MAC pause bursts briefly instead of dropping packets in its tiny RX FIFO (without causing head-of-line blocking on other LAN ports).
+3. **Lower RX Coalescing & Batch TX Completions:**
+   - `ethtool -C eth0 rx-usecs 25 tx-usecs 1000 tx-frames 64` drains small RX FIFOs ~10× faster than typical `~250 µs` defaults while keeping TX interrupt overhead low.
+4. **Disable `GRO`/`GSO`/`TSO` on Inline Forwarding Interfaces + `pfifo_fast`:**
+   - On NICs lacking hardware TSO, `GRO` builds ~64 KB super-packets that software `GSO` immediately bursts back out TX in dozens of back-to-back frames, starving simultaneous RX DMA. Disabling `gro`/`gso`/`tso` on `eth0`, `eth0.10`, and `eth0.20`, switching to `pfifo_fast`, and raising `net.core.netdev_budget=600` significantly reduces retransmits.
+5. **Flush Unused Legacy `iptables`/`ipset` Rules:**
+   - Every new transit connection traverses `nat PREROUTING`/`POSTROUTING` and `mangle`. Remove unused legacy NAT/Docker/ipset chains on the transit box — while keeping Linux `conntrack` active if your Netfilter module relies on `ct_mark`.
 
 ---
 

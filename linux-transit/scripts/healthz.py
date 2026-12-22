@@ -8,10 +8,13 @@ Otherwise returns HTTP 503 so RouterOS Netwatch fails open to direct routing.
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
+import subprocess
 
 BIND_HOST = os.environ.get("HEALTHZ_HOST", "10.254.10.2")
 BIND_PORT = int(os.environ.get("HEALTHZ_PORT", "8099"))
-TRANSIT_IFACES = os.environ.get("HEALTHZ_IFACES", "eth0.10,eth0.20").split(",")
+TRANSIT_IFACES = [i.strip() for i in os.environ.get("HEALTHZ_IFACES", "eth0.10,eth0.20").split(",") if i.strip()]
+VLAN_LAN = os.environ.get("VLAN_LAN", TRANSIT_IFACES[0] if len(TRANSIT_IFACES) > 0 else "eth0.10")
+VLAN_WAN = os.environ.get("VLAN_WAN", TRANSIT_IFACES[1] if len(TRANSIT_IFACES) > 1 else "eth0.20")
 # Set to empty string to skip kernel module check (e.g. generic L3 transit without nf_preface)
 MODULE_ENABLED_PATH = os.environ.get(
     "HEALTHZ_MODULE_ENABLED_PATH",
@@ -22,6 +25,21 @@ MODULE_ENABLED_PATH = os.environ.get(
 def read_stripped(path: str) -> str:
     with open(path, "r", encoding="utf-8") as fh:
         return fh.read().strip()
+
+
+def has_policy_rules(family_flag: str) -> bool:
+    try:
+        out = subprocess.check_output(
+            ["ip", "-N", family_flag, "rule", "show"],
+            text=True,
+            timeout=1,
+        )
+        return (
+            f"iif {VLAN_LAN} lookup 200" in out
+            and f"iif {VLAN_WAN} lookup 100" in out
+        )
+    except Exception:
+        return False
 
 
 def check_health():
@@ -36,7 +54,7 @@ def check_health():
     except OSError:
         checks["ip6_fwd"] = False
 
-    for iface in (i.strip() for i in TRANSIT_IFACES if i.strip()):
+    for iface in TRANSIT_IFACES:
         try:
             checks[iface] = read_stripped(f"/sys/class/net/{iface}/operstate") == "up"
         except OSError:
@@ -47,6 +65,9 @@ def check_health():
             checks["module"] = read_stripped(MODULE_ENABLED_PATH) in ("1", "Y", "y")
         except OSError:
             checks["module"] = False
+
+    checks["rules_v4"] = has_policy_rules("-4")
+    checks["rules_v6"] = has_policy_rules("-6")
 
     return all(checks.values()), checks
 
