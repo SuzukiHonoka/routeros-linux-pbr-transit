@@ -1,0 +1,5 @@
+# Example modprobe config for nf_preface on the WAN-facing transit VLAN (eth0.20).
+# Starts in conservative read-only passive observation mode (observe_only=1)
+# for initial canary validation. Adjust per nf-preface documentation.
+# Add `udp_stun=1 udp_ttl=3 udp_port=0` if also importing routeros/04-optional-udp-loop.rsc.
+options nf_preface enabled=1 observe_only=1 inbound_synack=1 oif=eth0.20

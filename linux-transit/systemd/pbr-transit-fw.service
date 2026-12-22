@@ -1,0 +1,12 @@
+[Unit]
+Description=PBR transit policy routing (tables 100/200) and firewall rules
+After=network-online.target netfilter-persistent.service docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/pbr-transit-setup.sh
+
+[Install]
+WantedBy=multi-user.target

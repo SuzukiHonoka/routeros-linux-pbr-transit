@@ -1,0 +1,13 @@
+[Unit]
+Description=Load nf_preface kernel module on WAN-facing transit interface (eth0.20)
+After=network-online.target pbr-transit-fw.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/sbin/modprobe nf_preface
+ExecStop=/sbin/modprobe -r nf_preface
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=RouterOS Netwatch HTTP Health Endpoint (10.254.10.2:8099)
+After=network-online.target pbr-transit-fw.service nf-preface.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/bin/pbr-transit-healthz.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
