@@ -52,8 +52,8 @@ Real-world issues encountered while deploying and verifying this architecture on
   2. Keep the `pref 95 from 10.254.10.2/32 lookup 100` (and IPv6 `fd10:beef:10::2/128`) rules with connected `/30` & `/64` routes in `transit-setup.sh`.
 
 ### 10. `irqbalance` Undoes Manual IRQ Pinning After Reboot
-- **Symptom:** NIC IRQ pinning works initially, but after a reboot `eth0` shifts to a different Linux virtual IRQ number (e.g. `21 → 25`) and `irqbalance` moves it onto an RPS worker core.
-- **Fix:** Never hardcode `--banirq=<num>`. Instead, let `nic-tune.sh` resolve the live IRQ dynamically from `/proc/interrupts`, and configure `/etc/default/irqbalance` to ban by **driver name** (`IRQBALANCE_ARGS="--banmod=<driver>"`) plus `IRQBALANCE_BANNED_CPULIST=3`.
+- **Symptom:** NIC IRQ pinning works initially, but after a reboot `eth0` shifts to a different Linux virtual IRQ number (e.g. `21 → 25`) and `irqbalance` moves it onto an RPS worker core (even when `--banmod=<driver>` is configured for a built-in ARM platform driver like `meson8b-dwmac`).
+- **Fix:** Never hardcode `--banirq=<num>`. Let `nic-tune.sh` resolve the live IRQ dynamically from `/proc/interrupts`, and on single-NIC ARM SBCs simply disable `irqbalance` (`sudo systemctl disable --now irqbalance`) so it never fights manual hardirq/RPS isolation.
 
 ### 11. Hardware RX FIFO Overflows (`mmc_rx_fifo_overflow`) & Retransmits on `stmmac` ARM SBCs
 - **Symptom:** Single-direction `iperf3` reaches ~900 Mbps, but simultaneous RX+TX inline forwarding (`eth0.10 ↔ eth0.20`) plateaus around ~440 Mbps with heavy TCP retransmits even though CPUs still show >50% idle, and `ethtool -S eth0` shows `mmc_rx_fifo_overflow` rising 1:1 with retransmits.

@@ -184,14 +184,10 @@ While the loop works cleanly over `bridge` through an existing switch, plugging 
 ### IRQ/RPS Core Split & Single-NIC SBC Tuning (`nic-tune.sh`)
 On single-queue ARM64 SBCs (such as Amlogic S905D `meson8b-dwmac` / `stmmac`), default settings often cap inline simultaneous RX+TX forwarding around ~285 Mbps single-stream / ~440 Mbps multi-stream due to **hardware RX FIFO overflows (`mmc_rx_fifo_overflow`)** and single-core softirq contention. Five targeted adjustments lifted verified full-loop throughput by **+98% single-stream (`285 → 564 Mbps`)** and **+46% multi-stream (`444 → ~650 Mbps`, ~1.3 Gbps aggregate RX+TX)**:
 
-1. **Separate hardirq from RPS softirq (and guard against `irqbalance`):**
+1. **Separate hardirq from RPS softirq (and disable `irqbalance` on single-NIC SBCs):**
    - `nic-tune.sh` dynamically resolves the NIC IRQ from `/proc/interrupts` (important because ARM virtual IRQ numbers can shift across reboots), pins hardirq/NAPI to `CPU3` (`mask 8`), and steers RPS softirqs to `CPU0–2` (`rps_cpus=7`, beating both `rps=f` and `rps=0`).
-   - In `/etc/default/irqbalance`, ban the NIC driver by module name (not hardcoded IRQ number) and reserve the hardirq core:
-     ```bash
-     DRV=$(basename "$(readlink -f /sys/class/net/eth0/device/driver)")
-     printf 'IRQBALANCE_BANNED_CPULIST=3\nIRQBALANCE_ARGS="--banmod=%s"\n' "$DRV" | sudo tee -a /etc/default/irqbalance
-     sudo systemctl restart irqbalance
-     ```
+   - On single-NIC ARM SBCs where the Ethernet driver is compiled built-in (not a `.ko` module), `irqbalance --banmod=<driver>` does **not** prevent `irqbalance` from migrating the NIC IRQ. Disable `irqbalance` (`sudo systemctl disable --now irqbalance`) so your CPU pinning stays permanent across reboots.
+   - Locking the **`performance`** CPU governor (`nic-tune.sh` default) eliminates frequency-ramp RX FIFO overflows and nearly doubled single-stream TCP throughput (`246 → 473+ Mbps` at ~57 °C under full load).
 2. **802.3x Pause Flow Control (Dedicated Port Only):**
    - Enabling `rx on tx on` on the Linux NIC + `tx-flow-control=auto rx-flow-control=auto` on the dedicated RouterOS port lets the SBC MAC pause bursts briefly instead of dropping packets in its tiny RX FIFO (without causing head-of-line blocking on other LAN ports).
 3. **Lower RX Coalescing & Batch TX Completions:**
@@ -200,6 +196,8 @@ On single-queue ARM64 SBCs (such as Amlogic S905D `meson8b-dwmac` / `stmmac`), d
    - On NICs lacking hardware TSO, `GRO` builds ~64 KB super-packets that software `GSO` immediately bursts back out TX in dozens of back-to-back frames, starving simultaneous RX DMA. Disabling `gro`/`gso`/`tso` on `eth0`, `eth0.10`, and `eth0.20`, switching to `pfifo_fast`, and raising `net.core.netdev_budget=600` significantly reduces retransmits.
 5. **Flush Unused Legacy `iptables`/`ipset` Rules:**
    - Every new transit connection traverses `nat PREROUTING`/`POSTROUTING` and `mangle`. Remove unused legacy NAT/Docker/ipset chains on the transit box — while keeping Linux `conntrack` active if your Netfilter module relies on `ct_mark`.
+6. **Why `nftables` Software Flow Offload (`flowtable` / SFO) Is Not Enabled by Default on Single-NIC SBCs:**
+   - While SFO *can* safely coexist with `POST_ROUTING` Netfilter modules by gating `flow add @ft` on the module's completion mark (e.g. `ct mark & 0x40000000 == 0x40000000` on `devices = { eth0 }`), empirical A/B testing on a single-queue 4-core ARM64 SBC (`performance` governor) showed SFO serializes offloaded flows onto a single core (`CPU0 = 100%`, `445–514 Mbps`), whereas tuned multi-core RPS without SFO achieves higher throughput and lower total CPU (`627 Mbps`, `28.9%` total `%soft`). SFO may still be beneficial on fast single-core x86 CPUs or multi-queue NICs.
 
 ---
 
