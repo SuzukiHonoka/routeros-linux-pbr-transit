@@ -14,11 +14,11 @@ In the integration test a Linux namespace stands in for RouterOS. The CHR suite 
 |---|---|
 | `drop` | IPv4 or IPv6 `DROP` in `FORWARD`: direct routing after 9-12 s. One lost probe changes nothing |
 | `path` | Missing IPv6 default route or blocked VLAN 20: direct routing after 9-10 s |
-| `outage` | 18 s ISP outage: loop stays on. Dead box: direct routing after 9-10 s |
+| `outage` | 18 s ISP outage, or 100 pings/s from the WAN against a raw ICMP rate limit: loop stays on. Dead box: direct routing after 9-10 s |
 | `survive` | Open downloads pause 13 s when the box dies, then finish; recovery does not interrupt them |
 | `udp` | `04` imported with the box down leaves UDP direct; imported with it up starts the loop. All files import without any raw firewall rules |
-| `bypass` | `03` and `99` finish under connection churn. A monitor re-enabled with a dead box leaves the loop off |
-| `short-return` | A 200 KB download sends 48 KB of return traffic through the box instead of 204 KB. `INVALID` packets: 24-25 without `nf_conntrack_tcp_be_liberal`, 0 with it |
+| `bypass` | `03` and `99` finish under connection churn, also in the middle of the monitor enabling the loop. A monitor re-enabled with a dead box leaves the loop off |
+| `short-return` | A 200 KB download sends 48 KB of return traffic through the box instead of 204 KB. `INVALID` packets: 22-27 without `nf_conntrack_tcp_be_liberal`, 0 with it |
 
 ## RouterOS behaviour the scripts rely on
 

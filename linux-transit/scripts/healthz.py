@@ -21,13 +21,21 @@ BIND_HOST = os.environ.get("HEALTHZ_HOST", "10.254.10.2")
 BIND_PORT = int(os.environ.get("HEALTHZ_PORT", "8099"))
 # Seconds a client may stay silent before its connection is closed.
 CLIENT_TIMEOUT = float(os.environ.get("HEALTHZ_CLIENT_TIMEOUT", "2"))
-VLAN_LAN = os.environ.get("VLAN_LAN", "eth0.10")
-VLAN_WAN = os.environ.get("VLAN_WAN", "eth0.20")
 # Set to an empty string to skip the module check (transit without nf_preface).
 MODULE_ENABLED_PATH = os.environ.get(
     "HEALTHZ_MODULE_ENABLED_PATH",
     "/sys/module/nf_preface/parameters/enabled",
 )
+
+
+def vlan_names():
+    """(LAN, WAN) from VLAN_LAN/VLAN_WAN, else from the older HEALTHZ_IFACES=lan,wan."""
+    names = [i.strip() for i in os.environ.get("HEALTHZ_IFACES", "").split(",") if i.strip()]
+    lan, wan = names if len(names) == 2 else ("eth0.10", "eth0.20")
+    return os.environ.get("VLAN_LAN", lan), os.environ.get("VLAN_WAN", wan)
+
+
+VLAN_LAN, VLAN_WAN = vlan_names()
 
 
 def file_is(path, accepted):

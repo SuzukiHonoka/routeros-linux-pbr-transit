@@ -3,6 +3,7 @@
 import contextlib
 import importlib.util
 import io
+import os
 import pathlib
 import socket
 import struct
@@ -84,6 +85,15 @@ class CheckHealth(unittest.TestCase):
     def test_ip_command_failure_is_unhealthy(self):
         with mock.patch.object(healthz.subprocess, "run", side_effect=OSError):
             self.assertEqual(healthz.ip_lines("-4", "rule", "show"), [])
+
+
+class InterfaceNames(unittest.TestCase):
+    def test_old_and_new_variables(self):
+        for env, expected in (({}, ("eth0.10", "eth0.20")),
+                              ({"HEALTHZ_IFACES": "end0.10, end0.20"}, ("end0.10", "end0.20")),
+                              ({"HEALTHZ_IFACES": "end0.10,end0.20", "VLAN_LAN": "a", "VLAN_WAN": "b"}, ("a", "b"))):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(healthz.vlan_names(), expected)
 
 
 class HttpServer(unittest.TestCase):

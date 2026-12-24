@@ -123,7 +123,9 @@ declare -A irq_cpus=()
 position=0
 for entry in "${irqs[@]}"; do
     irq="${entry%% *}"
-    queue=$(grep -oE '[0-9]+$' <<< "${entry#* }") || queue=$position
+    name="${entry#* }"
+    name="${name%%@*}"   # mlx5_comp3@pci:0000:03:00.0: the end is a PCI address
+    queue=$(grep -oE '[0-9]+$' <<< "$name") || queue=$position
     position=$((position + 1))
     if [ -n "$IRQ_CPU_MASK" ]; then
         set_file "$IRQ_CPU_MASK" "${PROC}/irq/${irq}/smp_affinity"

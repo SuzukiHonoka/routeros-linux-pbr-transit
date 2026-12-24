@@ -18,8 +18,8 @@ download() { # label max-return-kB max-invalid; paced below the free CHR limit o
         returned=$(on transit $ipt -nvxL FORWARD | awk '/ACCEPT.*eth0\.20 *eth0\.10/ { print int($2 / 1000) }')
         invalid=$(on transit $ipt -nvxL FORWARD | awk '/invalid/ { print $1 }')
         echo "       return traffic through the box: ${returned} kB, INVALID packets: ${invalid}"
-        [ "$returned" -le "$2" ] && [ "$returned" -ge "$3" ] || fail "$1 $ipt: return traffic outside $3-$2 kB"
-        [ "$invalid" -le "$4" ] || fail "$1 $ipt: INVALID packets"
+        if [ "$returned" -gt "$2" ] || [ "$returned" -lt "$3" ]; then fail "$1 $ipt: return traffic outside $3-$2 kB"; fi
+        if [ "$invalid" -gt "$4" ]; then fail "$1 $ipt: INVALID packets"; fi
     done
 }
 download "full loop" 250 200 0

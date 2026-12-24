@@ -62,6 +62,13 @@
 /ipv6/firewall/raw/add chain=prerouting in-interface=vlan10-transit action=accept comment="transit-mgmt: allow vlan106"
 /ipv6/firewall/raw/add chain=prerouting in-interface=vlan20-transit action=accept comment="transit-data: allow vlan206"
 
+#    The path probe goes first of all: MikroTik's advanced raw example rate-limits ICMP
+#    from all sources together, so pings from the internet would starve the probe.
+/ip/firewall/raw/add chain=prerouting in-interface=vlan20-transit src-address=10.254.20.2 protocol=icmp action=accept comment="transit-path-probe"
+/ip/firewall/raw/add chain=prerouting in-interface=vlan10-transit src-address=10.254.30.1 protocol=icmp action=accept comment="transit-path-probe"
+/ipv6/firewall/raw/add chain=prerouting in-interface=vlan20-transit src-address=fd10:beef:20::2/128 protocol=icmpv6 action=accept comment="transit-path-probe6"
+/ipv6/firewall/raw/add chain=prerouting in-interface=vlan10-transit src-address=fd10:beef:30::1/128 protocol=icmpv6 action=accept comment="transit-path-probe6"
+
 # 6. Allow new outbound IPv6 connections returning from vlan20 toward WAN
 /ipv6/firewall/filter/add chain=forward in-interface=vlan20-transit out-interface-list=WAN action=accept comment="transit-data: allow vlan20 to WAN6"
 
@@ -71,6 +78,10 @@
     :if ([:len $a] > 0) do={ :foreach c in={"transit-mgmt: allow vlan10";"transit-data: allow vlan20"} do={ /ip/firewall/raw/move [find comment=$c] destination=[:pick $a 0] } }
     :set a [/ipv6/firewall/raw/find comment="defconf: drop the rest"]
     :if ([:len $a] > 0) do={ :foreach c in={"transit-mgmt: allow vlan106";"transit-data: allow vlan206"} do={ /ipv6/firewall/raw/move [find comment=$c] destination=[:pick $a 0] } }
+    :set a [/ip/firewall/raw/find where !dynamic && comment!="transit-path-probe"]
+    :if ([:len $a] > 0) do={ /ip/firewall/raw/move [find comment="transit-path-probe"] destination=[:pick $a 0] }
+    :set a [/ipv6/firewall/raw/find where !dynamic && comment!="transit-path-probe6"]
+    :if ([:len $a] > 0) do={ /ipv6/firewall/raw/move [find comment="transit-path-probe6"] destination=[:pick $a 0] }
     :set a [/ip/firewall/filter/find chain=input action=drop !dynamic]
     :if ([:len $a] > 0) do={ /ip/firewall/filter/move [find comment="transit-path-probe"] destination=[:pick $a 0] }
     :set a [/ipv6/firewall/filter/find chain=input action=drop !dynamic]

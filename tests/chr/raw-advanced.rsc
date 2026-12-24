@@ -1,8 +1,18 @@
-# The two rules from MikroTik's advanced raw example that routeros/01-04 anchor on.
+# From MikroTik's advanced raw example: the rules that routeros/01-04 anchor on, and
+# the ICMP rate limit, which all sources share.
 /ip/firewall/raw/add chain=prerouting action=accept in-interface=ether1 comment="lab: management"
+/ip/firewall/raw/add chain=prerouting action=jump jump-target=icmp4 protocol=icmp comment="defconf: jump to ICMP chain"
+/ip/firewall/raw/add chain=icmp4 action=accept protocol=icmp icmp-options=0:0 limit=5,10:packet comment="defconf: echo reply"
+/ip/firewall/raw/add chain=icmp4 action=accept protocol=icmp icmp-options=8:0 limit=5,10:packet comment="defconf: echo request"
+/ip/firewall/raw/add chain=icmp4 action=drop protocol=icmp comment="defconf: drop other icmp"
 /ip/firewall/raw/add chain=prerouting action=accept in-interface-list=LAN comment="defconf: accept everything else from LAN"
 /ip/firewall/raw/add chain=prerouting action=accept in-interface-list=WAN comment="defconf: accept everything else from WAN"
 /ip/firewall/raw/add chain=prerouting action=drop comment="defconf: drop the rest"
+/ipv6/firewall/raw/add chain=prerouting action=jump jump-target=icmp6 protocol=icmpv6 comment="defconf: jump to ICMPv6 chain"
+/ipv6/firewall/raw/add chain=icmp6 action=accept protocol=icmpv6 icmp-options=128:0-255 limit=5,10:packet comment="defconf: echo request"
+/ipv6/firewall/raw/add chain=icmp6 action=accept protocol=icmpv6 icmp-options=129:0-255 limit=5,10:packet comment="defconf: echo reply"
+/ipv6/firewall/raw/add chain=icmp6 action=drop protocol=icmpv6 icmp-options=128:0-255 comment="defconf: drop excess echo request"
+/ipv6/firewall/raw/add chain=icmp6 action=drop protocol=icmpv6 icmp-options=129:0-255 comment="defconf: drop excess echo reply"
 /ipv6/firewall/raw/add chain=prerouting action=accept in-interface-list=LAN comment="defconf: accept everything else from LAN"
 /ipv6/firewall/raw/add chain=prerouting action=accept in-interface-list=WAN comment="defconf: accept everything else from WAN"
 /ipv6/firewall/raw/add chain=prerouting action=drop comment="defconf: drop the rest"

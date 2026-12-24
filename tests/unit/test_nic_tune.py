@@ -31,7 +31,7 @@ class NicTune(unittest.TestCase):
             self.write(f"sys/class/net/eth0/queues/rx-{queue}/rps_cpus", "unset")
             self.write(f"sys/class/net/eth0/queues/rx-{queue}/rps_flow_cnt", "unset")
         (self.root / "drivers" / driver).mkdir(parents=True)
-        (self.root / "sys/class/net/eth0/device").mkdir()
+        (self.root / "sys/class/net/eth0/device").mkdir(exist_ok=True)
         (self.root / "sys/class/net/eth0/device/driver").symlink_to(self.root / "drivers" / driver)
         self.write("proc/interrupts", "  CPU0\n" + "".join(f" {n}:  0  0  GIC  40 Level  {name}\n" for n, name in irqs))
         for number, _ in irqs:
@@ -83,6 +83,13 @@ class NicTune(unittest.TestCase):
         self.assertEqual([self.affinity(i) for i in (31, 32, 34)], ["1", "2", "4"])
         self.assertEqual([self.affinity(i) for i in (30, 33)], ["unset", "unset"])
         self.assertEqual([self.rps(0), self.rps(1)], ["8", "8"])
+
+    def test_queue_number_is_not_read_from_the_pci_address(self):
+        irqs = (("31", "mlx5_comp0@pci:0000:03:00.0"), ("32", "mlx5_comp1@pci:0000:03:00.0"))
+        for number, _ in irqs:
+            self.write(f"sys/class/net/eth0/device/msi_irqs/{number}")
+        self.tune(cpus="0-3", queues=2, irqs=irqs, driver="mlx5_core")
+        self.assertEqual([self.affinity(i) for i in (31, 32)], ["1", "2"])
 
     def test_queue_per_cpu_turns_rps_off(self):
         self.tune(cpus="0-1", queues=2, irqs=(("31", "eth0-rx-0"), ("32", "eth0-rx-1")), driver="igb")

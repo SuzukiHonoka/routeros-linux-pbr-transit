@@ -160,9 +160,21 @@
             /ip/firewall/raw/enable [find comment~"transit-loop"]
             /ipv6/firewall/raw/enable [find comment~"transit-loop"]
             :delay 1s
-            /ip/firewall/mangle/enable [find comment~"transit-loop"]
-            /ipv6/firewall/mangle/enable [find comment~"transit-loop"]
-            :log info "[FAILSAFE] Transit box healthy - PBR loop enabled"
+            # A bypass stops the scheduler first. Check before and after enabling, so
+            # one that arrives at any point here still ends with every rule off.
+            :local stopped do={ :return ([:len [/system/scheduler/find name="transit-monitor" !disabled]] = 0) }
+            :if (![$stopped]) do={
+                /ip/firewall/mangle/enable [find comment~"transit-loop"]
+                /ipv6/firewall/mangle/enable [find comment~"transit-loop"]
+            }
+            :if ([$stopped]) do={
+                /ip/firewall/mangle/disable [find comment~"transit-loop"]
+                /ipv6/firewall/mangle/disable [find comment~"transit-loop"]
+                /ip/firewall/raw/disable [find comment~"transit-loop"]
+                /ipv6/firewall/raw/disable [find comment~"transit-loop"]
+            } else={
+                :log info "[FAILSAFE] Transit box healthy - PBR loop enabled"
+            }
         }
     }
 }
