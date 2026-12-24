@@ -14,10 +14,12 @@ Real-world issues encountered while deploying and verifying this architecture on
 - **Root Cause:** Docker or host firewall scripts often set `ip6tables` `FORWARD` policy to `DROP` (even when IPv4 `FORWARD` is `ACCEPT`).
 - **Fix:** `transit-setup.sh` explicitly inserts `ACCEPT` rules at position 1 of both `iptables` and `ip6tables` `FORWARD` for `eth0.10 ↔ eth0.20`.
 
-### 3. Linux Silently Drops Asymmetric Policy-Routed Packets (`rp_filter`)
-- **Symptom:** Packets enter `eth0.10` or `eth0.20` (visible in `tcpdump`) and vanish before `FORWARD`.
-- **Root Cause:** Strict Reverse Path Filtering (`rp_filter=1`) checks the `main` routing table instead of the policy tables (`100` / `200`).
-- **Fix:** Set `rp_filter=0` on `all`, `default`, `eth0.10`, and `eth0.20` (`linux-transit/sysctl/99-pbr-transit.conf`).
+### 3. Packets Enter `eth0.10` or `eth0.20` and Vanish Before `FORWARD`
+- **Symptom:** Packets are visible in `tcpdump` on a transit VLAN but never reach the `FORWARD` counters, or leave through the wrong interface.
+- **Root Cause:** Usually a missing `iif` policy rule. The packet then uses the `main` table.
+- **Fix:** Check `ip -N rule`: both `iif eth0.10 lookup 200` and `iif eth0.20 lookup 100` must be present. Re-run `pbr-transit-setup.sh` if not; see also item 12.
+- **About `rp_filter`:** forwarding works even with strict `rp_filter=1` while both rules exist, because the reverse lookup uses them too. With a rule missing, `rp_filter=0` does not help. The sysctl file still turns it off, so other local rules cannot trip it.
+- **Sysctl names:** write `net.ipv4.conf.eth0/10.rp_filter`, not `eth0.10`. The dotted form is read as interface `eth0` and never applied.
 
 ### 4. RouterOS Strict `raw` Firewall (`defconf: drop the rest`) Drops Transit VLANs
 - **Symptom:** Transit pings (`10.254.10.2` / `10.254.20.2`) time out even though L2 VLANs are up.
@@ -40,7 +42,7 @@ Real-world issues encountered while deploying and verifying this architecture on
 
 ### 8. Single-Core Softirq Bottleneck on ARM SBCs Near 1 Gbps
 - **Symptom:** Throughput caps around ~430 Mbps while one CPU core saturates `%soft` in `mpstat -P ALL 1`.
-- **Fix:** `pbr-transit-rps.service` runs `nic-tune.sh`, isolating NIC hardirq/NAPI onto a dedicated core (e.g. `CPU3`, mask `8`) and steering RPS softirqs across the remaining cores (`rps_cpus=7`), which empirically outperforms both `rps=0` and `rps=f`.
+- **Fix:** `pbr-transit-rps.service` runs `nic-tune.sh`, which gives the NIC hardirq/NAPI its own core and steers RPS softirqs to the remaining ones. On a 4-core board (`CPU3` and `rps_cpus=7`) this outperformed both `rps=0` and `rps=f`.
 
 ### 9. SSH or Outbound `apt`/DNS Breaks When Managing the Box at `10.254.10.2` (Dedicated Port Mode)
 - **Symptom:** After moving the transit box off `bridge` to a dedicated RouterOS port, `ping 10.254.10.2` works, but SSH from LAN (`192.168.88.0/24 → 10.254.10.2`) hangs after handshake or outbound DNS to LAN fails.
@@ -58,7 +60,7 @@ Real-world issues encountered while deploying and verifying this architecture on
 ### 11. Hardware RX FIFO Overflows (`mmc_rx_fifo_overflow`) & Retransmits on `stmmac` ARM SBCs
 - **Symptom:** Single-direction `iperf3` reaches ~900 Mbps, but simultaneous RX+TX inline forwarding (`eth0.10 ↔ eth0.20`) plateaus around ~440 Mbps with heavy TCP retransmits even though CPUs still show >50% idle, and `ethtool -S eth0` shows `mmc_rx_fifo_overflow` rising 1:1 with retransmits.
 - **Root Cause:** SoC GMACs like Amlogic `meson8b-dwmac` (`stmmac`) have a tiny hardware RX FIFO (`4–8 KB`), high default RX coalescing (`~246 µs`), and no hardware TSO — so `GRO` aggregates ~64 KB super-packets that software `GSO` bursts out TX, starving concurrent RX DMA.
-- **Fix:** `nic-tune.sh` enables 802.3x flow control (paired with `tx-flow-control=auto rx-flow-control=auto` on the dedicated RouterOS port), drops `rx-usecs` to `25` (`~24 µs`), disables `gro`/`gso`/`tso` on `eth0` and VLAN sub-interfaces, switches to `pfifo_fast`, and raises `net.core.netdev_budget=600` (`99-pbr-transit.conf`).
+- **Fix:** `nic-tune.sh` enables 802.3x flow control when `TRANSIT_PORT_MODE` is `hybrid` or `dedicated` (paired with `tx-flow-control=auto rx-flow-control=auto` on the dedicated RouterOS port), drops `rx-usecs` to `25` (`~24 µs`), disables `gro`/`gso`/`tso` on `eth0` and VLAN sub-interfaces, switches to `pfifo_fast`, and raises `net.core.netdev_budget=600` (`99-pbr-transit.conf`).
 
 ### 12. Running `netplan apply` Silently Wipes `ip rule`s and Breaks IPv6/IPv4 Transit
 - **Symptom:** After running `sudo netplan apply`, `healthz` still returned `200 OK` (on older setups), `ping6` to the internet still worked (ICMP bypasses the loop), but all forwarded IPv6 TCP/UDP timed out and `ip6tables` `FORWARD` drop counters climbed (`IN=eth0.10 OUT=eth0` or `wlan0`).
@@ -71,3 +73,11 @@ Real-world issues encountered while deploying and verifying this architecture on
 - **Symptom:** After moving the transit box to an off-bridge RouterOS port (and turning off Wi-Fi), L2 discovery tools (Avahi / AirPlay / HomePod) on the Linux box can no longer discover devices on the `192.168.88.0/24` LAN.
 - **Root Cause:** mDNS (`224.0.0.251:5353`, `TTL=1`) does not cross L3 routed boundaries.
 - **Fix:** Use the **hybrid port** mode (`routeros/01-transit-vlans.rsc`, Option C): keep the dedicated port on `bridge` (`pvid=1`, `hw=yes`), pin VLAN `10` & `20` strictly to `tagged=bridge,<port>` in `/interface/bridge/vlan`, and enable `bridge vlan-filtering=yes` (hardware-offloaded). The Linux box keeps native wired 1G L2 LAN access (`192.168.88.2`) for mDNS/AirPlay while VLAN 10/20 never flood to your switch.
+
+### 14. IPv6 Between Two LAN Subnets Fails While the Loop Is On
+- **Root Cause:** LAN-to-LAN IPv6 uses public addresses. If the delegated prefix is not bypassed, that traffic is steered to Linux and dropped by the router on its way back.
+- **Fix:** `routeros/02` bypasses the address list `lan_prefixes6`, which the DHCPv6 client fills through `prefix-address-lists`. Check it with `/ipv6/firewall/address-list/print where list=lan_prefixes6`. With a static prefix, add it by hand.
+
+### 15. The Loop Turns Itself Back On
+- **Root Cause:** `transit-monitor` enables every disabled rule whose comment contains `transit-loop` while the box is healthy.
+- **Fix:** Disable the `transit-monitor` scheduler, or run `routeros/99-emergency-bypass.rsc`.

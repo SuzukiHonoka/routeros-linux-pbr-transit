@@ -1,0 +1,11 @@
+# Settings shared by the pbr-transit services. Install to /etc/default/pbr-transit.
+
+# How the box is cabled: shared (LAN bridge or switch), hybrid, or dedicated
+# (own router port). Pause frames are only enabled for hybrid and dedicated.
+TRANSIT_PORT_MODE=shared
+
+# GRO/GSO off, pfifo_fast and coalescing: auto = only on stmmac/dwmac NICs, yes, no
+#SMALL_FIFO_TUNE=auto
+
+# Uncomment (empty value) if you do not use nf_preface:
+#HEALTHZ_MODULE_ENABLED_PATH=

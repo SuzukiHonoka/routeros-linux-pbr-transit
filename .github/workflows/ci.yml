@@ -1,0 +1,36 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: git ls-files '*.sh' | xargs shellcheck
+      - name: Python lint
+        run: pipx run ruff==0.14.0 check .
+      - name: Unit tests
+        run: python3 -B -m unittest discover -s tests/unit -v
+      - name: systemd units
+        run: |
+          sudo install -m 755 linux-transit/scripts/transit-setup.sh /usr/local/sbin/pbr-transit-setup.sh
+          sudo install -m 755 linux-transit/scripts/nic-tune.sh /usr/local/sbin/pbr-transit-nic-tune.sh
+          systemd-analyze verify linux-transit/systemd/*.service
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Loop, NAT, fault injection and idempotency in network namespaces
+        run: sudo tests/integration/run.sh
