@@ -4,6 +4,7 @@ After=network-online.target netfilter-persistent.service docker.service
 Wants=network-online.target
 
 [Service]
+EnvironmentFile=-/etc/default/pbr-transit
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/pbr-transit-setup.sh

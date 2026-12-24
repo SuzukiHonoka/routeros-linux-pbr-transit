@@ -1,9 +1,10 @@
 [Unit]
-Description=Tune NIC IRQ/RPS core split, coalescing, flow control, and offloads for PBR transit
+Description=Tune NIC IRQ affinity, RPS and driver settings for PBR transit
 After=network-online.target irqbalance.service
 Wants=network-online.target
 
 [Service]
+EnvironmentFile=-/etc/default/pbr-transit
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/pbr-transit-nic-tune.sh

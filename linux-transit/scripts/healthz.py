@@ -1,78 +1,98 @@
 #!/usr/bin/env python3
-"""Lightweight HTTP health endpoint for RouterOS Netwatch fail-open monitoring.
+"""HTTP health endpoint polled by the RouterOS "transit-health" Netwatch entry.
 
-Returns HTTP 200 OK only when IPv4/IPv6 forwarding, both transit VLAN interfaces,
-and (optionally) a target kernel module's enabled parameter are all healthy.
-Otherwise returns HTTP 503 so RouterOS Netwatch fails open to direct routing.
+Returns 200 only when this box is configured to forward: forwarding sysctls,
+both transit VLANs, policy rules, a default route in tables 100 and 200, and
+(optionally) a kernel module. Returns 503 otherwise.
+
+These are configuration checks. They cannot see a firewall rule that drops
+forwarded packets or a blocked VLAN, so the router also pings an address that is
+only reachable *through* this box ("transit-path4"/"transit-path6" in
+routeros/02-pbr-loop-and-netwatch.rsc). Both signals must be healthy.
 """
 
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 import subprocess
+import sys
 
 BIND_HOST = os.environ.get("HEALTHZ_HOST", "10.254.10.2")
 BIND_PORT = int(os.environ.get("HEALTHZ_PORT", "8099"))
-TRANSIT_IFACES = [i.strip() for i in os.environ.get("HEALTHZ_IFACES", "eth0.10,eth0.20").split(",") if i.strip()]
-VLAN_LAN = os.environ.get("VLAN_LAN", TRANSIT_IFACES[0] if len(TRANSIT_IFACES) > 0 else "eth0.10")
-VLAN_WAN = os.environ.get("VLAN_WAN", TRANSIT_IFACES[1] if len(TRANSIT_IFACES) > 1 else "eth0.20")
-# Set to empty string to skip kernel module check (e.g. generic L3 transit without nf_preface)
+# Seconds a client may stay silent before its connection is closed.
+CLIENT_TIMEOUT = float(os.environ.get("HEALTHZ_CLIENT_TIMEOUT", "2"))
+VLAN_LAN = os.environ.get("VLAN_LAN", "eth0.10")
+VLAN_WAN = os.environ.get("VLAN_WAN", "eth0.20")
+# Set to an empty string to skip the module check (transit without nf_preface).
 MODULE_ENABLED_PATH = os.environ.get(
     "HEALTHZ_MODULE_ENABLED_PATH",
     "/sys/module/nf_preface/parameters/enabled",
 )
 
 
-def read_stripped(path: str) -> str:
-    with open(path, "r", encoding="utf-8") as fh:
-        return fh.read().strip()
-
-
-def has_policy_rules(family_flag: str) -> bool:
+def file_is(path, accepted):
     try:
-        out = subprocess.check_output(
-            ["ip", "-N", family_flag, "rule", "show"],
-            text=True,
-            timeout=1,
-        )
-        return (
-            f"iif {VLAN_LAN} lookup 200" in out
-            and f"iif {VLAN_WAN} lookup 100" in out
-        )
-    except Exception:
+        with open(path, "r", encoding="utf-8") as fh:
+            return fh.read().strip() in accepted
+    except OSError:
         return False
 
 
+def ip_lines(*args):
+    """Run `ip -N <args>` (numeric tables) and return its output lines."""
+    try:
+        out = subprocess.run(
+            ["ip", "-N", *args],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [line.split() for line in out.splitlines()]
+
+
+def contains(words, *sequence):
+    """True if `sequence` appears as consecutive words."""
+    size = len(sequence)
+    return any(tuple(words[i:i + size]) == sequence for i in range(len(words) - size + 1))
+
+
+def has_policy_rules(family):
+    rules = ip_lines(family, "rule", "show")
+    return all(
+        any(contains(rule, "iif", iface, "lookup", table) for rule in rules)
+        for iface, table in ((VLAN_LAN, "200"), (VLAN_WAN, "100"))
+    )
+
+
+def has_default_route(family, table, iface):
+    return any(
+        route[:1] == ["default"] and contains(route, "dev", iface) and "linkdown" not in route
+        for route in ip_lines(family, "route", "show", "table", table)
+    )
+
+
 def check_health():
-    checks = {}
-    try:
-        checks["ip4_fwd"] = read_stripped("/proc/sys/net/ipv4/ip_forward") == "1"
-    except OSError:
-        checks["ip4_fwd"] = False
-
-    try:
-        checks["ip6_fwd"] = read_stripped("/proc/sys/net/ipv6/conf/all/forwarding") == "1"
-    except OSError:
-        checks["ip6_fwd"] = False
-
-    for iface in TRANSIT_IFACES:
-        try:
-            checks[iface] = read_stripped(f"/sys/class/net/{iface}/operstate") == "up"
-        except OSError:
-            checks[iface] = False
-
+    checks = {
+        "ip4_fwd": file_is("/proc/sys/net/ipv4/ip_forward", ("1",)),
+        "ip6_fwd": file_is("/proc/sys/net/ipv6/conf/all/forwarding", ("1",)),
+    }
+    for iface in (VLAN_LAN, VLAN_WAN):
+        checks[iface] = file_is(f"/sys/class/net/{iface}/operstate", ("up",))
     if MODULE_ENABLED_PATH:
-        try:
-            checks["module"] = read_stripped(MODULE_ENABLED_PATH) in ("1", "Y", "y")
-        except OSError:
-            checks["module"] = False
-
-    checks["rules_v4"] = has_policy_rules("-4")
-    checks["rules_v6"] = has_policy_rules("-6")
-
+        checks["module"] = file_is(MODULE_ENABLED_PATH, ("1", "Y", "y"))
+    for name, family in (("v4", "-4"), ("v6", "-6")):
+        checks[f"rules_{name}"] = has_policy_rules(family)
+        checks[f"route_out_{name}"] = has_default_route(family, "200", VLAN_WAN)
+        checks[f"route_in_{name}"] = has_default_route(family, "100", VLAN_LAN)
     return all(checks.values()), checks
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = CLIENT_TIMEOUT
+
     def do_GET(self):
         ok, checks = check_health()
         body = (f"ok={ok} " + " ".join(f"{k}={v}" for k, v in checks.items()) + "\n").encode()
@@ -82,9 +102,21 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, format, *args):
+    def log_message(self, format, *args):  # pylint: disable=redefined-builtin
         pass
 
 
+class Server(ThreadingHTTPServer):
+    """One thread per client, so an idle connection cannot delay a probe."""
+
+    daemon_threads = True
+    request_queue_size = 128
+
+    def handle_error(self, request, client_address):
+        # A probe that hangs up early is normal; anything else is a real bug.
+        if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            super().handle_error(request, client_address)
+
+
 if __name__ == "__main__":
-    HTTPServer((BIND_HOST, BIND_PORT), Handler).serve_forever()
+    Server((BIND_HOST, BIND_PORT), Handler).serve_forever()

@@ -6,41 +6,54 @@
 #   - 192.168.88.2         -> Management IP of your Linux transit box
 #   - 192.168.88.249       -> Phase 3 canary test IPv4 (expand to 192.168.88.0/24 in Phase 4)
 #   - 2001:db8:abcd::249   -> Phase 3 canary test IPv6 (expand to 2000::/3 in Phase 4)
-#   - 192.168.88.0/24      -> Your LAN subnet
+#   - prefix list step     -> see "lan_prefixes6" in section 1 if you have several LAN subnets
 #
-# All "transit-loop" rules are created disabled=yes; Netwatch automatically
-# enables them once http://10.254.10.2:8099/healthz returns HTTP 200 OK.
+# Install the Linux side first: the path probe needs the SNAT rules that the
+# current transit-setup.sh adds.
+#
+# All "transit-loop" rules are created disabled=yes. The transit-monitor scheduler
+# enables them after several healthy checks in a row and disables them after
+# several failed ones.
 # ==============================================================================
 
 # 1. Address Lists
 /ip/firewall/address-list/add list=transit_clients address=192.168.88.249 comment="canary-v4 (replace with 192.168.88.0/24 after verification)"
 /ipv6/firewall/address-list/add list=transit_clients6 address=2001:db8:abcd::249/128 comment="canary-v6 (replace with 2000::/3 after verification)"
 
-# Destinations that must NEVER enter the transit loop (local, mgmt, VPN, transit)
-/ip/firewall/address-list/add list=transit_bypass_dst address=192.168.88.0/24 comment="transit-bypass: LAN"
-/ip/firewall/address-list/add list=transit_bypass_dst address=192.168.1.0/24 comment="transit-bypass: modem-mgmt"
-/ip/firewall/address-list/add list=transit_bypass_dst address=10.0.0.0/24 comment="transit-bypass: vpn-subnet"
-/ip/firewall/address-list/add list=transit_bypass_dst address=10.254.10.0/30 comment="transit-bypass: vlan10"
-/ip/firewall/address-list/add list=transit_bypass_dst address=10.254.20.0/30 comment="transit-bypass: vlan20"
+# Destinations that must NEVER enter the transit loop. All private, CGNAT, link-local
+# and multicast ranges are listed, so every LAN, VPN and modem subnet is covered.
+:foreach net in={"10.0.0.0/8";"172.16.0.0/12";"192.168.0.0/16";"100.64.0.0/10";"169.254.0.0/16";"224.0.0.0/3"} do={
+    /ip/firewall/address-list/add list=transit_bypass_dst address=$net comment="transit-bypass: non-public"
+}
+
+# IPv6 LAN-to-LAN traffic uses public addresses, so the delegated prefix must be
+# bypassed too. RouterOS fills this list from DHCPv6-PD and keeps it current:
+/ipv6/firewall/address-list/add list=lan_prefixes6 address=fc00::/7 comment="transit-bypass: ULA"
+:foreach c in=[/ipv6/dhcp-client/find request~"prefix"] do={
+    :local lists [/ipv6/dhcp-client/get $c prefix-address-lists]
+    :if ([:typeof [:find $lists "lan_prefixes6"]] = "nil") do={ /ipv6/dhcp-client/set $c prefix-address-lists=($lists, "lan_prefixes6") }
+}
+# Static prefix instead of DHCPv6-PD? Add it by hand:
+# /ipv6/firewall/address-list/add list=lan_prefixes6 address=2001:db8:abcd::/48 comment="transit-bypass: LAN prefix"
 
 # Sources that must NEVER enter the transit loop (Linux box itself, VPN clients, etc.)
 /ip/firewall/address-list/add list=transit_bypass_src address=192.168.88.2 comment="transit-box-self"
 /ip/firewall/address-list/add list=transit_bypass_src address=10.0.0.0/24 comment="transit-bypass: vpn-clients"
 
 # 2. Selective FastTrack / FastTrack6 (only transit-marked connections skip FastTrack)
-/ip/firewall/filter/set [find comment="defconf: fasttrack"] connection-mark=no-mark
-/ipv6/firewall/filter/set [find comment="defconf: fasttrack6"] connection-mark=no-mark
+/ip/firewall/filter/set [find action=fasttrack-connection !connection-mark] connection-mark=no-mark
+/ipv6/firewall/filter/set [find action=fasttrack-connection !connection-mark] connection-mark=no-mark
 
-# 3. IPv4 raw (must sit BEFORE "defconf: accept everything else from LAN" and "transit-mgmt: allow vlan10")
-/ip/firewall/raw/add chain=prerouting in-interface=bridge src-mac-address=00:00:5E:00:53:02 action=accept comment="transit-exempt-mac" place-before=[find comment="defconf: accept everything else from LAN"]
-/ip/firewall/raw/add chain=prerouting in-interface=bridge protocol=tcp src-address-list=transit_bypass_src action=accept comment="transit-exempt-src" place-before=[find comment="defconf: accept everything else from LAN"]
+# 3. IPv4 raw (section 7 moves these in front of the accept rules they must precede)
+/ip/firewall/raw/add chain=prerouting in-interface=bridge src-mac-address=00:00:5E:00:53:02 action=accept comment="transit-exempt-mac"
+/ip/firewall/raw/add chain=prerouting in-interface=bridge protocol=tcp src-address-list=transit_bypass_src action=accept comment="transit-exempt-src"
 # Optional: permanently exempt an internal server's remote SSH/VPN TCP ports:
 # /ip/firewall/raw/add chain=prerouting in-interface=bridge protocol=tcp src-address=192.168.88.100 src-port=22,443 action=accept comment="transit-exempt-server-mgmt" place-before=[find comment="transit-exempt-src"]
-/ip/firewall/raw/add chain=prerouting in-interface=bridge protocol=tcp src-address-list=transit_clients dst-address-type=!local dst-address-list=!transit_bypass_dst dst-port=!53 action=notrack disabled=yes comment="transit-loop: notrack outbound TCP" place-before=[find comment="defconf: accept everything else from LAN"]
+/ip/firewall/raw/add chain=prerouting in-interface=bridge protocol=tcp src-address-list=transit_clients dst-address-type=!local dst-address-list=!transit_bypass_dst dst-port=!53 action=notrack disabled=yes comment="transit-loop: notrack outbound TCP"
 # Track Linux host management/update traffic on vlan10-transit (must sit BEFORE notrack return rules!)
 # Prevents asymmetric conntrack drops when managing the transit box via 10.254.10.2 (dedicated port mode).
-/ip/firewall/raw/add chain=prerouting in-interface=vlan10-transit src-address=10.254.10.2 action=accept comment="transit-mgmt: track host on vlan10" place-before=[find comment="transit-mgmt: allow vlan10"]
-/ip/firewall/raw/add chain=prerouting in-interface=vlan10-transit protocol=tcp dst-address=192.168.88.0/24 action=notrack disabled=yes comment="transit-loop: notrack return TCP from vlan10" place-before=[find comment="transit-mgmt: allow vlan10"]
+/ip/firewall/raw/add chain=prerouting in-interface=vlan10-transit src-address=10.254.10.2 action=accept comment="transit-mgmt: track host on vlan10"
+/ip/firewall/raw/add chain=prerouting in-interface=vlan10-transit protocol=tcp dst-address-list=transit_clients action=notrack disabled=yes comment="transit-loop: notrack return TCP from vlan10"
 
 # 4. IPv4 mangle
 /ip/firewall/mangle/add chain=prerouting in-interface=bridge src-mac-address=00:00:5E:00:53:02 action=accept comment="transit-exempt-mac"
@@ -57,18 +70,95 @@
 /ip/firewall/mangle/add chain=prerouting in-interface-list=WAN protocol=tcp connection-mark=transit-conn action=mark-routing new-routing-mark=via-transit-in passthrough=no disabled=yes comment="transit-loop: steer return TCP"
 
 # 5. IPv6 raw
-/ipv6/firewall/raw/add chain=prerouting in-interface=bridge src-mac-address=00:00:5E:00:53:02 action=accept comment="transit-exempt-mac6" place-before=[find comment="defconf: accept everything else from LAN"]
-/ipv6/firewall/raw/add chain=prerouting in-interface=bridge protocol=tcp src-address-list=transit_clients6 dst-address-type=!local dst-address=!fc00::/7 dst-port=!53 action=notrack disabled=yes comment="transit-loop: notrack outbound TCP6" place-before=[find comment="defconf: accept everything else from LAN"]
-/ipv6/firewall/raw/add chain=prerouting in-interface=vlan10-transit src-address=fd10:beef:10::2/128 action=accept comment="transit-mgmt: track host on vlan106" place-before=[find comment="transit-mgmt: allow vlan106"]
-/ipv6/firewall/raw/add chain=prerouting in-interface=vlan10-transit protocol=tcp action=notrack disabled=yes comment="transit-loop: notrack return TCP6 from vlan10" place-before=[find comment="transit-mgmt: allow vlan106"]
+/ipv6/firewall/raw/add chain=prerouting in-interface=bridge src-mac-address=00:00:5E:00:53:02 action=accept comment="transit-exempt-mac6"
+/ipv6/firewall/raw/add chain=prerouting in-interface=bridge protocol=tcp src-address-list=transit_clients6 dst-address-type=!local dst-address-list=!lan_prefixes6 dst-port=!53 action=notrack disabled=yes comment="transit-loop: notrack outbound TCP6"
+/ipv6/firewall/raw/add chain=prerouting in-interface=vlan10-transit src-address=fd10:beef:10::2/128 action=accept comment="transit-mgmt: track host on vlan106"
+/ipv6/firewall/raw/add chain=prerouting in-interface=vlan10-transit protocol=tcp action=notrack disabled=yes comment="transit-loop: notrack return TCP6 from vlan10"
 
 # 6. IPv6 mangle (dynamic IPv6-PD safe — zero hardcoded ISP prefix!)
 /ipv6/firewall/mangle/add chain=prerouting in-interface=bridge src-mac-address=00:00:5E:00:53:02 action=accept comment="transit-exempt-mac6"
-/ipv6/firewall/mangle/add chain=prerouting in-interface=bridge protocol=tcp src-address-list=transit_clients6 dst-address-type=!local dst-address=!fc00::/7 dst-port=!53 action=mark-routing new-routing-mark=via-transit-out passthrough=no disabled=yes comment="transit-loop: steer outbound TCP6"
+/ipv6/firewall/mangle/add chain=prerouting in-interface=bridge protocol=tcp src-address-list=transit_clients6 dst-address-type=!local dst-address-list=!lan_prefixes6 dst-port=!53 action=mark-routing new-routing-mark=via-transit-out passthrough=no disabled=yes comment="transit-loop: steer outbound TCP6"
 /ipv6/firewall/mangle/add chain=prerouting in-interface=vlan20-transit protocol=tcp connection-state=new action=mark-connection new-connection-mark=transit-conn passthrough=yes disabled=yes comment="transit-loop: mark conn6 from vlan20"
 /ipv6/firewall/mangle/add chain=prerouting in-interface-list=WAN protocol=tcp connection-mark=transit-conn dst-address-type=!local action=mark-routing new-routing-mark=via-transit-in passthrough=no disabled=yes comment="transit-loop: steer return TCP6"
 
-# 7. Automated Fail-Open & Auto-Recovery (Layer 3 Failsafe)
-/tool/netwatch/add name="transit-health" type=http-get host=10.254.10.2 port=8099 interval=5s timeout=2s startup-delay=10s \
-    down-script={/ip/firewall/mangle/disable [find comment~"transit-loop"]; /ip/firewall/raw/disable [find comment~"transit-loop"]; /ipv6/firewall/mangle/disable [find comment~"transit-loop"]; /ipv6/firewall/raw/disable [find comment~"transit-loop"]; /ip/firewall/connection/remove [find connection-mark=transit-conn]; /ipv6/firewall/connection/remove [find connection-mark=transit-conn]; :log warning "[FAILSAFE] Transit box unhealthy - bypassed to direct RouterOS routing"} \
-    up-script={/ip/firewall/raw/enable [find comment~"transit-loop"]; /ipv6/firewall/raw/enable [find comment~"transit-loop"]; /ip/firewall/mangle/enable [find comment~"transit-loop"]; /ipv6/firewall/mangle/enable [find comment~"transit-loop"]; :log info "[FAILSAFE] Transit box healthy - PBR loop enabled"}
+# 7. Rule order: raw rules must precede the accept rules that would end processing
+{
+    :local a [/ip/firewall/raw/find comment="defconf: accept everything else from LAN"]
+    :if ([:len $a] > 0) do={ :foreach c in={"transit-exempt-mac";"transit-exempt-src";"transit-loop: notrack outbound TCP"} do={ /ip/firewall/raw/move [find comment=$c] destination=[:pick $a 0] } }
+    :set a [/ip/firewall/raw/find comment="transit-mgmt: allow vlan10"]
+    :if ([:len $a] > 0) do={ :foreach c in={"transit-mgmt: track host on vlan10";"transit-loop: notrack return TCP from vlan10"} do={ /ip/firewall/raw/move [find comment=$c] destination=[:pick $a 0] } }
+    :set a [/ipv6/firewall/raw/find comment="defconf: accept everything else from LAN"]
+    :if ([:len $a] > 0) do={ :foreach c in={"transit-exempt-mac6";"transit-loop: notrack outbound TCP6"} do={ /ipv6/firewall/raw/move [find comment=$c] destination=[:pick $a 0] } }
+    :set a [/ipv6/firewall/raw/find comment="transit-mgmt: allow vlan106"]
+    :if ([:len $a] > 0) do={ :foreach c in={"transit-mgmt: track host on vlan106";"transit-loop: notrack return TCP6 from vlan10"} do={ /ipv6/firewall/raw/move [find comment=$c] destination=[:pick $a 0] } }
+}
+
+# 8. Automated fail-open and recovery (Layer 3 failsafe)
+#    Three probes; all must be up for the loop to run:
+#      transit-health  configuration checks reported by the Linux box
+#      transit-path4/6 pings that are actually forwarded through the box, both ways;
+#                      down only if all 3 are lost, so a busy link is not a failure
+/tool/netwatch/add name="transit-health" type=http-get host=10.254.10.2 port=8099 interval=2s timeout=2s startup-delay=5s comment="pbr-transit"
+/tool/netwatch/add name="transit-path4" type=icmp host=10.254.30.1 interval=2s timeout=1s packet-count=3 packet-interval=100ms thr-loss-percent=99 startup-delay=5s comment="pbr-transit"
+/tool/netwatch/add name="transit-path6" type=icmp host=fd10:beef:30::1 interval=2s timeout=1s packet-count=3 packet-interval=100ms thr-loss-percent=99 startup-delay=5s comment="pbr-transit"
+
+#    transit-monitor reads the probes every 3s, longer than one probe cycle, so a
+#    single lost probe is seen at most once.
+#      3 bad readings in a row  -> disable the loop, drop looped connections
+#      5 good readings in a row -> enable any transit-loop rule that is disabled
+#    It keeps no "current state": rules added later (routeros/04) are picked up by
+#    themselves, and only while the box is healthy.
+#    To hold the loop off, disable this scheduler (routeros/99 does).
+/system/script/add name=transit-monitor policy=read,write,test,policy source={
+    :global transitBad
+    :global transitGood
+    :if ([:typeof $transitBad] != "num") do={ :set transitBad 0 }
+    :if ([:typeof $transitGood] != "num") do={ :set transitGood 0 }
+    :local down ""
+    :local unknown false
+    :foreach n in={"transit-health";"transit-path4";"transit-path6"} do={
+        :foreach w in=[/tool/netwatch/find name=$n !disabled] do={
+            :local st [/tool/netwatch/get $w status]
+            :if ($st = "down") do={ :set down "$down $n" } else={ :if ($st != "up") do={ :set unknown true } }
+        }
+    }
+    :if ([:len [/tool/netwatch/find name="transit-health" !disabled]] = 0) do={ :set unknown true }
+    :if ([:len $down] > 0) do={
+        :set transitGood 0
+        :if ($transitBad < 3) do={ :set transitBad ($transitBad + 1) }
+    } else={
+        :if ($unknown) do={
+            :set transitGood 0
+        } else={
+            :set transitBad 0
+            :if ($transitGood < 5) do={ :set transitGood ($transitGood + 1) }
+        }
+    }
+    :if ($transitBad >= 3) do={
+        :local n ([:len [/ip/firewall/mangle/find comment~"transit-loop" !disabled]] + [:len [/ip/firewall/raw/find comment~"transit-loop" !disabled]] + [:len [/ipv6/firewall/mangle/find comment~"transit-loop" !disabled]] + [:len [/ipv6/firewall/raw/find comment~"transit-loop" !disabled]])
+        :if ($n > 0) do={
+            :do { /ip/firewall/mangle/disable [find comment~"transit-loop"] } on-error={}
+            :do { /ipv6/firewall/mangle/disable [find comment~"transit-loop"] } on-error={}
+            :do { /ip/firewall/raw/disable [find comment~"transit-loop"] } on-error={}
+            :do { /ipv6/firewall/raw/disable [find comment~"transit-loop"] } on-error={}
+            :log warning "[FAILSAFE] Transit box unhealthy ($down ) - bypassed to direct RouterOS routing"
+            :foreach i in=[/ip/firewall/connection/find connection-mark=transit-conn] do={ :do { /ip/firewall/connection/remove $i } on-error={} }
+            :foreach i in=[/ipv6/firewall/connection/find connection-mark=transit-conn] do={ :do { /ipv6/firewall/connection/remove $i } on-error={} }
+        }
+    }
+    :if ($transitGood >= 5) do={
+        :local n ([:len [/ip/firewall/mangle/find comment~"transit-loop" disabled]] + [:len [/ip/firewall/raw/find comment~"transit-loop" disabled]] + [:len [/ipv6/firewall/mangle/find comment~"transit-loop" disabled]] + [:len [/ipv6/firewall/raw/find comment~"transit-loop" disabled]])
+        :if ($n > 0) do={
+            # raw first: steering tracked packets would create un-NATted connections.
+            # RouterOS applies the two tables up to 1s apart, hence the delay.
+            /ip/firewall/raw/enable [find comment~"transit-loop"]
+            /ipv6/firewall/raw/enable [find comment~"transit-loop"]
+            :delay 1s
+            /ip/firewall/mangle/enable [find comment~"transit-loop"]
+            /ipv6/firewall/mangle/enable [find comment~"transit-loop"]
+            :log info "[FAILSAFE] Transit box healthy - PBR loop enabled"
+        }
+    }
+}
+#    The "policy" permission is required: without it RouterOS resets the counters on every run.
+/system/scheduler/add name=transit-monitor interval=3s start-time=startup policy=read,write,test,policy on-event="/system/script/run transit-monitor" comment="pbr-transit"

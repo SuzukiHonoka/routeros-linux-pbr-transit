@@ -2,8 +2,11 @@
 Description=RouterOS Netwatch HTTP Health Endpoint (10.254.10.2:8099)
 After=network-online.target pbr-transit-fw.service nf-preface.service
 Wants=network-online.target
+# Keep retrying if the bind address appears late at boot
+StartLimitIntervalSec=0
 
 [Service]
+EnvironmentFile=-/etc/default/pbr-transit
 ExecStart=/usr/bin/python3 /usr/local/bin/pbr-transit-healthz.py
 Restart=always
 RestartSec=2

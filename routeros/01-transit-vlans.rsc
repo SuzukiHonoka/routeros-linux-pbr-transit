@@ -7,8 +7,8 @@
 #   - LAN bridge is named "bridge" with vlan-filtering=no (or replace "bridge"
 #     with a dedicated unused Ethernet port such as "ether6" removed from bridge)
 #   - WAN interface list is named "WAN"
-#   - Standard RouterOS defconf raw/filter comments exist; if you do not use
-#     defconf raw firewall rules, you may omit the place-before= clauses.
+# The defconf raw/filter rules are optional: when they exist, the new rules are
+# moved in front of them.
 # ==============================================================================
 
 # 1. Transit VLAN interfaces (VLAN 10 = LAN-facing, VLAN 20 = WAN-facing)
@@ -44,11 +44,39 @@
 /ipv6/route/add dst-address=::/0 gateway=fd10:beef:10::2%vlan10-transit routing-table=via-transit-out comment="pbr-transit-out6"
 /ipv6/route/add dst-address=::/0 gateway=fd10:beef:20::2%vlan20-transit routing-table=via-transit-in comment="pbr-transit-in6"
 
-# 4. Allow transit VLANs in RouterOS raw firewall (required if defconf "drop the rest" is active)
-/ip/firewall/raw/add chain=prerouting in-interface=vlan10-transit action=accept comment="transit-mgmt: allow vlan10" place-before=[find comment="defconf: drop the rest"]
-/ip/firewall/raw/add chain=prerouting in-interface=vlan20-transit action=accept comment="transit-data: allow vlan20" place-before=[find comment="defconf: drop the rest"]
-/ipv6/firewall/raw/add chain=prerouting in-interface=vlan10-transit action=accept comment="transit-mgmt: allow vlan106" place-before=[find comment="defconf: drop the rest"]
-/ipv6/firewall/raw/add chain=prerouting in-interface=vlan20-transit action=accept comment="transit-data: allow vlan206" place-before=[find comment="defconf: drop the rest"]
+# 4. Path probe: an address the router can only reach through the Linux box.
+#    router -> vlan10 -> Linux -> vlan20 -> router (dst-nat to itself) and back.
+#    Linux rewrites the probe's source (transit-setup.sh), so the second pass is a
+#    new connection here instead of matching the first. It never leaves the router,
+#    so an ISP outage cannot fail it.
+/ip/route/add dst-address=10.254.30.1/32 gateway=10.254.10.2 comment="pbr-transit-path-probe"
+/ipv6/route/add dst-address=fd10:beef:30::1/128 gateway=fd10:beef:10::2%vlan10-transit comment="pbr-transit-path-probe6"
+/ip/firewall/nat/add chain=dstnat in-interface=vlan20-transit dst-address=10.254.30.1 action=dst-nat to-addresses=10.254.20.1 comment="transit-path-probe"
+/ipv6/firewall/nat/add chain=dstnat in-interface=vlan20-transit dst-address=fd10:beef:30::1/128 action=dst-nat to-address=fd10:beef:20::1/128 comment="transit-path-probe6"
+/ip/firewall/filter/add chain=input in-interface=vlan20-transit src-address=10.254.20.2 protocol=icmp action=accept comment="transit-path-probe"
+/ipv6/firewall/filter/add chain=input in-interface=vlan20-transit src-address=fd10:beef:20::2/128 protocol=icmpv6 action=accept comment="transit-path-probe6"
 
-# 5. Allow new outbound IPv6 connections returning from vlan20 toward WAN
-/ipv6/firewall/filter/add chain=forward in-interface=vlan20-transit out-interface-list=WAN action=accept comment="transit-data: allow vlan20 to WAN6" place-before=[find chain=forward comment="defconf: drop everything else not coming from LAN"]
+# 5. Allow transit VLANs in the raw firewall (needed if "defconf: drop the rest" is active)
+/ip/firewall/raw/add chain=prerouting in-interface=vlan10-transit action=accept comment="transit-mgmt: allow vlan10"
+/ip/firewall/raw/add chain=prerouting in-interface=vlan20-transit action=accept comment="transit-data: allow vlan20"
+/ipv6/firewall/raw/add chain=prerouting in-interface=vlan10-transit action=accept comment="transit-mgmt: allow vlan106"
+/ipv6/firewall/raw/add chain=prerouting in-interface=vlan20-transit action=accept comment="transit-data: allow vlan206"
+
+# 6. Allow new outbound IPv6 connections returning from vlan20 toward WAN
+/ipv6/firewall/filter/add chain=forward in-interface=vlan20-transit out-interface-list=WAN action=accept comment="transit-data: allow vlan20 to WAN6"
+
+# 7. Move the rules above in front of the first drop they must precede, if there is one
+{
+    :local a [/ip/firewall/raw/find comment="defconf: drop the rest"]
+    :if ([:len $a] > 0) do={ :foreach c in={"transit-mgmt: allow vlan10";"transit-data: allow vlan20"} do={ /ip/firewall/raw/move [find comment=$c] destination=[:pick $a 0] } }
+    :set a [/ipv6/firewall/raw/find comment="defconf: drop the rest"]
+    :if ([:len $a] > 0) do={ :foreach c in={"transit-mgmt: allow vlan106";"transit-data: allow vlan206"} do={ /ipv6/firewall/raw/move [find comment=$c] destination=[:pick $a 0] } }
+    :set a [/ip/firewall/filter/find chain=input action=drop !dynamic]
+    :if ([:len $a] > 0) do={ /ip/firewall/filter/move [find comment="transit-path-probe"] destination=[:pick $a 0] }
+    :set a [/ipv6/firewall/filter/find chain=input action=drop !dynamic]
+    :if ([:len $a] > 0) do={ /ipv6/firewall/filter/move [find comment="transit-path-probe6"] destination=[:pick $a 0] }
+    # Named rule first (chain=forward matters: input uses the same comment), else the last forward drop.
+    :set a [/ipv6/firewall/filter/find chain=forward comment="defconf: drop everything else not coming from LAN"]
+    :if ([:len $a] = 0) do={ :set a [/ipv6/firewall/filter/find chain=forward action=drop !dynamic]; :if ([:len $a] > 0) do={ :set a [:pick $a ([:len $a] - 1)] } }
+    :if ([:len $a] > 0) do={ /ipv6/firewall/filter/move [find comment="transit-data: allow vlan20 to WAN6"] destination=[:pick $a 0] }
+}
