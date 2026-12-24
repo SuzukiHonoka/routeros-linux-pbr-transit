@@ -104,7 +104,7 @@
 
 #    transit-monitor reads the probes every 3s, longer than one probe cycle, so a
 #    single lost probe is seen at most once.
-#      3 bad readings in a row  -> disable the loop, drop looped connections
+#      3 bad readings in a row  -> disable the loop; open connections continue directly
 #      5 good readings in a row -> enable any transit-loop rule that is disabled
 #    It keeps no "current state": rules added later (routeros/04) are picked up by
 #    themselves, and only while the box is healthy.
@@ -114,6 +114,12 @@
     :global transitGood
     :if ([:typeof $transitBad] != "num") do={ :set transitBad 0 }
     :if ([:typeof $transitGood] != "num") do={ :set transitGood 0 }
+    # Start over after a pause (reboot, manual bypass): old readings prove nothing
+    :global transitLastRun
+    :local now [/system/resource/get uptime]
+    :if ([:typeof $transitLastRun] != "time") do={ :set transitLastRun $now }
+    :if (($now < $transitLastRun) || (($now - $transitLastRun) > 10s)) do={ :set transitBad 0; :set transitGood 0 }
+    :set transitLastRun $now
     :local down ""
     :local unknown false
     :foreach n in={"transit-health";"transit-path4";"transit-path6"} do={
@@ -142,8 +148,8 @@
             :do { /ip/firewall/raw/disable [find comment~"transit-loop"] } on-error={}
             :do { /ipv6/firewall/raw/disable [find comment~"transit-loop"] } on-error={}
             :log warning "[FAILSAFE] Transit box unhealthy ($down ) - bypassed to direct RouterOS routing"
-            :foreach i in=[/ip/firewall/connection/find connection-mark=transit-conn] do={ :do { /ip/firewall/connection/remove $i } on-error={} }
-            :foreach i in=[/ipv6/firewall/connection/find connection-mark=transit-conn] do={ :do { /ipv6/firewall/connection/remove $i } on-error={} }
+            # Connections are left alone on purpose: with their NAT entry intact they
+            # continue over the direct path. Removing the entries would cut them.
         }
     }
     :if ($transitGood >= 5) do={

@@ -4,9 +4,9 @@ A production-tested, remote-safe architecture for inserting a **single-port Linu
 
 - Keeping **MikroTik RouterOS 7** in 100% control of **WAN dialing (PPPoE/DHCP), NAT/port-forwards, DHCPv4, dynamic IPv6-PD / SLAAC / RA, DNS redirect, and firewall**.
 - Requiring **zero double NAT** and **zero physical rewiring** (works over a single 1 Gbps Ethernet port using two VLANs — even through an L2 switch with 802.1Q pass-through).
-- Achieving **~650–940 Mbps unidirectional throughput** on a single 1 Gbps NIC depending on NIC/SoC DMA hardware (1G Ethernet is **full-duplex**: 1G RX + 1G TX simultaneously across the two VLANs; see [Performance Tuning](#performance-tuning--hardware-notes)).
+- **~650 Mbps measured** through the full loop on a 4-core ARM64 SBC (see [Measured throughput](#measured-throughput)).
 - Surviving **dynamic ISP IPv6 prefix rotations automatically** with **zero scripts** (interface-based policy routing with `::/0`).
-- Providing **5-layer automated remote failsafe** (automatic RouterOS Netwatch fail-open to direct FastTrack routing in ~15 seconds if the Linux box freezes, reboots, or disables its module).
+- Providing **5-layer automated remote failsafe** (RouterOS falls back to direct FastTrack routing within 15 seconds if the Linux box freezes, reboots, stops forwarding, or disables its module).
 
 ---
 
@@ -17,13 +17,25 @@ A production-tested, remote-safe architecture for inserting a **single-port Linu
 | **Same-subnet bypass gateway** (DHCP GW → Linux) | Yes | No *(IPv6 uses RA, not DHCP)* | Yes | ~940 Mbps | Partial *(loses IPv6 RA)* |
 | **OpenWrt on MT7621** (replacing/fronting router) | Yes | Yes | Optional | No *(HWNAT bypasses Netfilter; SW caps ~300–500M)* | No |
 | **WAN-side Linux dialer** | Yes | Yes | No | ~940 Mbps | Yes *(but high remote-lockout risk to migrate)* |
-| **This Design: RouterOS 7 PBR Transit Loop** | **Yes** | **Yes (zero scripts)** | **No** | **~900–940 Mbps** | **Yes (100% remote-safe)** |
+| **This Design: RouterOS 7 PBR Transit Loop** | **Yes** | **Yes (zero scripts)** | **No** | **~650 Mbps measured** on an ARM64 SBC | **Yes (100% remote-safe)** |
 
 ### Addressing the Single-Port 1G Bandwidth Myth
 A common misconception is that a single 1 Gbps port split into two VLANs ("router-on-a-stick") caps throughput at 500 Mbps. **Gigabit Ethernet is full-duplex (1 Gbps RX + 1 Gbps TX simultaneously):**
 - Downloading at ~940 Mbps: WAN→Linux (`VLAN 20 RX: 940 Mbps`) + Linux→LAN (`VLAN 10 TX: 940 Mbps`).
 - Uploading at ~940 Mbps: LAN→Linux (`VLAN 10 RX: 940 Mbps`) + Linux→WAN (`VLAN 20 TX: 940 Mbps`).
 - Bandwidth only splits toward 500/500 Mbps if you **simultaneously** saturate 1G download *and* 1G upload at the exact same instant.
+
+These figures are the calculated limit of the wire (~910–940 Mbps of TCP payload one way), not a result.
+
+### Measured throughput
+
+| Setup | Hardware | Result |
+|---|---|---|
+| Full loop, several streams, tuned with `nic-tune.sh` | Phicomm N1 (Amlogic S905D, 4 cores, single-queue `meson8b-dwmac`) | ~650 Mbps (~1.3 Gbps RX+TX on the NIC) |
+| Full loop, one stream, tuned | same | 564 Mbps |
+| Full loop before tuning, one / several streams | same | 285 / 444 Mbps |
+
+Method: `iperf3` TCP through the loop. Router CPU load was not recorded for these runs. It matters: looped TCP crosses the router **twice** and without FastTrack, so on a small router the router can be the limit. Measure yours with `/tool/profile` during a test.
 
 ---
 
@@ -78,10 +90,12 @@ flowchart LR
 │   └── troubleshooting.md           # Production gotchas & diagnostic commands
 ├── routeros/
 │   ├── 01-transit-vlans.rsc         # Step 1: VLANs, transit IPs, PBR tables, raw & IPv6 forward accepts
-│   ├── 02-pbr-loop-and-netwatch.rsc # Step 2: Address lists, selective FastTrack, TCP raw/mangle loop & Netwatch
+│   ├── 02-pbr-loop-and-netwatch.rsc # Step 2: Address lists, selective FastTrack, TCP raw/mangle loop, probes & monitor
 │   ├── 03-deadman-switch.rsc        # Step 3: Optional 10-minute auto-revert scheduler for safe cutovers
 │   ├── 04-optional-udp-loop.rsc     # Step 4 (Optional): Extend PBR loop to non-management UDP (QUIC, WireGuard, etc.)
+│   ├── 05-optional-short-return.rsc # Optional: loop only the first 64 KB of each connection's return traffic
 │   └── 99-emergency-bypass.rsc      # Emergency <2s fail-open bypass & cleanup commands
+├── tests/                           # Unit, namespace integration, and RouterOS CHR tests
 └── linux-transit/
     ├── netplan/
     │   ├── 01-transit-vlans.yaml                 # Shared-bridge or hybrid vlan-filtering mode (untagged LAN + VLAN 10/20)
@@ -89,14 +103,19 @@ flowchart LR
     ├── networkd/
     │   ├── 10-netplan-eth0.10.network.d/10-transit-policy.conf  # Netplan-safe systemd-networkd iif policy rules
     │   └── 10-netplan-eth0.20.network.d/10-transit-policy.conf
-    ├── sysctl/99-pbr-transit.conf
+    ├── default/pbr-transit          # Settings shared by the services (port mode, module check)
+    ├── modules-load/pbr-transit.conf # Loads nf_conntrack before sysctls are applied
+    ├── sysctl/
+    │   ├── 99-pbr-transit.conf
+    │   └── 98-pbr-transit-short-return.conf  # Only with routeros/05
     ├── scripts/
-    │   ├── transit-setup.sh         # Idempotent numeric ip -N policy rules + iptables/ip6tables FORWARD/INPUT
-    │   ├── nic-tune.sh              # Dynamic IRQ/RPS split, stmmac coalescing, 802.3x flow control, GRO/GSO & qdisc
-    │   └── healthz.py               # HTTP health endpoint for RouterOS Netwatch (verifies fwd, VLANs, module, IP rules)
+    │   ├── transit-setup.sh         # Policy rules, routes, FORWARD/INPUT, probe SNAT ("remove" undoes it)
+    │   ├── nic-tune.sh              # IRQ/RPS split for any core/queue count; stmmac-only extras; pause frames
+    │   ├── healthz.py               # HTTP health endpoint (forwarding, VLANs, rules, routes, module)
+    │   └── uninstall.sh             # Removes everything Phase 1 installs
     ├── systemd/
     │   ├── pbr-transit-fw.service
-    │   ├── pbr-transit-rps.service  # Runs nic-tune.sh after network-online & irqbalance
+    │   ├── pbr-transit-rps.service  # Runs nic-tune.sh
     │   ├── pbr-transit-healthz.service
     │   ├── nf-preface.service       # Optional module loader service
     │   └── watchdog.conf            # Hardware watchdog drop-in
@@ -119,6 +138,9 @@ flowchart LR
    ```
 2. Install sysctl tuning, policy routing/firewall script, NIC/IRQ tuning script, health endpoint, systemd units, and watchdog:
    ```bash
+   sudo install -m 644 linux-transit/default/pbr-transit /etc/default/pbr-transit   # then edit it: port mode, module check
+   sudo install -m 644 linux-transit/modules-load/pbr-transit.conf /etc/modules-load.d/pbr-transit.conf
+   sudo modprobe nf_conntrack
    sudo install -m 644 linux-transit/sysctl/99-pbr-transit.conf /etc/sysctl.d/99-pbr-transit.conf
    sudo sysctl --system
    sudo install -m 755 linux-transit/scripts/transit-setup.sh /usr/local/sbin/pbr-transit-setup.sh
@@ -153,9 +175,9 @@ flowchart LR
 
 ### Phase 3: Canary Test & Live Failsafe Drill
 1. Edit the placeholders at the top of `routeros/02-pbr-loop-and-netwatch.rsc` (`<LINUX_TRANSIT_MAC>`, `<CANARY_IPV4>`, `<CANARY_IPV6>`, and any management server exemptions).
-2. Import `routeros/02-pbr-loop-and-netwatch.rsc` — all loop rules start `disabled=yes` and are automatically enabled by Netwatch once `http://10.254.10.2:8099/healthz` returns `200 OK`.
+2. Import `routeros/02-pbr-loop-and-netwatch.rsc` — all loop rules start `disabled=yes`. The `transit-monitor` scheduler enables them after 5 healthy checks in a row (~15-20s).
 3. Verify IPv4 TCP, IPv6 TCP, DNS redirect, and counters (`tcpdump -i eth0.20` or `/proc/nf_preface/stats`).
-4. **Run the failsafe drill:** Stop `pbr-transit-healthz.service` (or reboot the Linux box). Confirm RouterOS Netwatch logs `[FAILSAFE]` within ~10–15s, the canary stays online via direct RouterOS routing, and traffic automatically returns to the Linux box once healthy again.
+4. **Run the failsafe drill:** Stop `pbr-transit-healthz.service` (or reboot the Linux box). Confirm RouterOS logs `[FAILSAFE]` within 15s, the canary stays online via direct RouterOS routing, and traffic automatically returns to the Linux box once healthy again.
 
 ### Phase 4: Whole-LAN Cutover
 1. Arm `routeros/03-deadman-switch.rsc` (auto-reverts in 10 minutes if unconfirmed).
@@ -185,11 +207,14 @@ While the loop works cleanly over `bridge` through an existing switch, plugging 
 On single-queue ARM64 SBCs (such as Amlogic S905D `meson8b-dwmac` / `stmmac`), default settings often cap inline simultaneous RX+TX forwarding around ~285 Mbps single-stream / ~440 Mbps multi-stream due to **hardware RX FIFO overflows (`mmc_rx_fifo_overflow`)** and single-core softirq contention. Five targeted adjustments lifted verified full-loop throughput by **+98% single-stream (`285 → 564 Mbps`)** and **+46% multi-stream (`444 → ~650 Mbps`, ~1.3 Gbps aggregate RX+TX)**:
 
 1. **Separate hardirq from RPS softirq (and disable `irqbalance` on single-NIC SBCs):**
-   - `nic-tune.sh` dynamically resolves the NIC IRQ from `/proc/interrupts` (important because ARM virtual IRQ numbers can shift across reboots), pins hardirq/NAPI to `CPU3` (`mask 8`), and steers RPS softirqs to `CPU0–2` (`rps_cpus=7`, beating both `rps=f` and `rps=0`).
+   - `nic-tune.sh` finds the NIC IRQs in `/proc/interrupts` (ARM virtual IRQ numbers can shift across reboots) and derives CPU masks from the online CPUs. On a 4-core, single-queue board that pins hardirq/NAPI to `CPU3` and steers RPS to `CPU0–2` (`rps_cpus=7`, which beat both `rps=f` and `rps=0`). Multi-queue NICs get one CPU per queue.
+   - A setting that cannot be applied is logged (`journalctl -u pbr-transit-rps`) and the rest still runs.
    - On single-NIC ARM SBCs where the Ethernet driver is compiled built-in (not a `.ko` module), `irqbalance --banmod=<driver>` does **not** prevent `irqbalance` from migrating the NIC IRQ. Disable `irqbalance` (`sudo systemctl disable --now irqbalance`) so your CPU pinning stays permanent across reboots.
    - Locking the **`performance`** CPU governor (`nic-tune.sh` default) eliminates frequency-ramp RX FIFO overflows and nearly doubled single-stream TCP throughput (`246 → 473+ Mbps` at ~57 °C under full load).
-2. **802.3x Pause Flow Control (Dedicated Port Only):**
+2. **802.3x Pause Flow Control (Dedicated or Hybrid Port Only):**
+   - Set `TRANSIT_PORT_MODE=hybrid` or `dedicated` in `/etc/default/pbr-transit`. In the default `shared` mode the script leaves pause frames alone.
    - Enabling `rx on tx on` on the Linux NIC + `tx-flow-control=auto rx-flow-control=auto` on the dedicated RouterOS port lets the SBC MAC pause bursts briefly instead of dropping packets in its tiny RX FIFO (without causing head-of-line blocking on other LAN ports).
+   Items 3 and 4 are applied only to `stmmac`/`dwmac` NICs, or with `SMALL_FIFO_TUNE=yes`.
 3. **Lower RX Coalescing & Batch TX Completions:**
    - `ethtool -C eth0 rx-usecs 25 tx-usecs 1000 tx-frames 64` drains small RX FIFOs ~10× faster than typical `~250 µs` defaults while keeping TX interrupt overhead low.
 4. **Disable `GRO`/`GSO`/`TSO` on Inline Forwarding Interfaces + `pfifo_fast`:**
@@ -198,6 +223,15 @@ On single-queue ARM64 SBCs (such as Amlogic S905D `meson8b-dwmac` / `stmmac`), d
    - Every new transit connection traverses `nat PREROUTING`/`POSTROUTING` and `mangle`. Remove unused legacy NAT/Docker/ipset chains on the transit box — while keeping Linux `conntrack` active if your Netfilter module relies on `ct_mark`.
 6. **Why `nftables` Software Flow Offload (`flowtable` / SFO) Is Not Enabled by Default on Single-NIC SBCs:**
    - While SFO *can* safely coexist with `POST_ROUTING` Netfilter modules by gating `flow add @ft` on the module's completion mark (e.g. `ct mark & 0x40000000 == 0x40000000` on `devices = { eth0 }`), empirical A/B testing on a single-queue 4-core ARM64 SBC (`performance` governor) showed SFO serializes offloaded flows onto a single core (`CPU0 = 100%`, `445–514 Mbps`), whereas tuned multi-core RPS without SFO achieves higher throughput and lower total CPU (`627 Mbps`, `28.9%` total `%soft`). SFO may still be beneficial on fast single-core x86 CPUs or multi-queue NICs.
+
+### Optional: Loop Only the Start of Each Download
+
+`routeros/05-optional-short-return.rsc` (off by default) sends return traffic through the Linux box only until a connection has carried 64 KB, then straight to the client. It suits modules that act on the start of a connection: `nf_preface` acts on packets leaving `eth0.20`, so all it needs from the return path is the handshake.
+
+- Set `net.netfilter.nf_conntrack_tcp_be_liberal=1` on the Linux box first (`sysctl/98-pbr-transit-short-return.conf`). Otherwise conntrack marks upload ACKs `INVALID`.
+- Uploads still loop fully.
+- Do not use it with modules that inspect whole flows.
+- **Throughput gain not yet measured on real hardware.** Correctness was tested on RouterOS CHR and in a VM; see [tests](tests/README.md).
 
 ---
 

@@ -13,6 +13,7 @@ routeros/02-pbr-loop-and-netwatch.rsc). Both signals must be healthy.
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
+import socketserver
 import subprocess
 import sys
 
@@ -111,6 +112,12 @@ class Server(ThreadingHTTPServer):
 
     daemon_threads = True
     request_queue_size = 128
+
+    def server_bind(self):
+        # HTTPServer would look up this host's name in DNS here, before it listens.
+        # With DNS down (e.g. at boot) that refuses probes until the lookup times out.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def handle_error(self, request, client_address):
         # A probe that hangs up early is normal; anything else is a real bug.

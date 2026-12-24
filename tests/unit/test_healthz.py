@@ -125,6 +125,10 @@ class HttpServer(unittest.TestCase):
             for conn in idle:
                 conn.close()
 
+    def test_startup_does_not_wait_for_dns(self):
+        with mock.patch.object(socket, "getfqdn", side_effect=AssertionError("DNS lookup")):
+            healthz.Server(("127.0.0.1", 0), healthz.Handler).server_close()
+
     def test_early_disconnect_leaves_no_traceback(self):
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):

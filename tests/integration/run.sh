@@ -72,7 +72,7 @@ ip -n "$LAN" -6 route add default via 2001:db8:abcd::1
 ip -n "$WAN" -6 route add 2001:db8:abcd::/48 via 2001:db8:ffff::1
 
 # --- router stand-in ---
-on "$RTR" sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 net.ipv4.conf.all.rp_filter=0
+on "$RTR" sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 net.ipv4.conf.all.rp_filter=0 net.ipv6.conf.all.keep_addr_on_down=1
 for i in bridge wan vlan10 vlan20; do on "$RTR" sysctl -qw "net.ipv4.conf.$i.rp_filter=0"; done
 ip -n "$RTR" route add 10.254.30.1/32 via 10.254.10.2
 ip -n "$RTR" -6 route add fd10:beef:30::1/128 via fd10:beef:10::2
