@@ -16,10 +16,10 @@ is "dead-man switch stopped the monitor" "$(ros ':put [/system/scheduler/get tra
 wait "$churn_pid"; sleep 1
 ros '/tool/netwatch/enable [find name~"^transit-"]; /system/scheduler/enable transit-monitor'
 wait_loop on 40 "re-enabled by hand"
-# Bypass in the pause between enabling raw and mangle: nothing may be left on
+# Bypass in the pause between the two halves of the enable order: nothing may be left on
 ros '/ip/firewall/mangle/disable [find comment~"transit-loop"]; /ipv6/firewall/mangle/disable [find comment~"transit-loop"]; /ip/firewall/raw/disable [find comment~"transit-loop"]; /ipv6/firewall/raw/disable [find comment~"transit-loop"]'
 scp -q "${SSH_OPTS[@]}" "$REPO/routeros/99-emergency-bypass.rsc" "$ROUTER:"
-ros ':while ([:len [/ipv6/firewall/raw/find comment~"transit-loop" disabled]] > 0) do={ :delay 50ms }; :put ("mangle rules on at bypass: " . [:len [/ip/firewall/mangle/find comment~"transit-loop" !disabled]]); /import file-name=99-emergency-bypass.rsc'
+ros ':while ([:len [/ip/firewall/raw/find comment~"transit-loop" disabled]] > 0) do={ :delay 50ms }; :put ("mangle rules on at bypass: " . [:len [/ip/firewall/mangle/find comment~"transit-loop" !disabled]]); /import file-name=99-emergency-bypass.rsc'
 sleep 3
 is "bypass during the enable pause: all loop rules off" "$(rules_disabled)" "$(rules_total)"
 ros '/tool/netwatch/enable [find name~"^transit-"]; /system/scheduler/enable transit-monitor'

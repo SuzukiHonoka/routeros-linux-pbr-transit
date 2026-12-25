@@ -12,7 +12,8 @@
 /system/scheduler/disable [find name="transit-monitor"]
 /tool/netwatch/disable [find name~"^transit-(health|path4|path6)\$"]
 /ip/firewall/mangle/disable [find comment~"transit-loop"]
+/ipv6/firewall/raw/disable [find comment~"transit-loop"]
+:delay 1s
 /ipv6/firewall/mangle/disable [find comment~"transit-loop"]
 /ip/firewall/raw/disable [find comment~"transit-loop"]
-/ipv6/firewall/raw/disable [find comment~"transit-loop"]
 :log warning "[MANUAL-BYPASS] PBR transit loop disabled"

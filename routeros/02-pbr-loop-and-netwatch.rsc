@@ -143,10 +143,12 @@
     :if ($transitBad >= 3) do={
         :local n ([:len [/ip/firewall/mangle/find comment~"transit-loop" !disabled]] + [:len [/ip/firewall/raw/find comment~"transit-loop" !disabled]] + [:len [/ipv6/firewall/mangle/find comment~"transit-loop" !disabled]] + [:len [/ipv6/firewall/raw/find comment~"transit-loop" !disabled]])
         :if ($n > 0) do={
+            # Reverse of the enable order below, for the same reasons
             :do { /ip/firewall/mangle/disable [find comment~"transit-loop"] } on-error={}
+            :do { /ipv6/firewall/raw/disable [find comment~"transit-loop"] } on-error={}
+            :delay 1s
             :do { /ipv6/firewall/mangle/disable [find comment~"transit-loop"] } on-error={}
             :do { /ip/firewall/raw/disable [find comment~"transit-loop"] } on-error={}
-            :do { /ipv6/firewall/raw/disable [find comment~"transit-loop"] } on-error={}
             :log warning "[FAILSAFE] Transit box unhealthy ($down ) - bypassed to direct RouterOS routing"
             # Connections are left alone on purpose: with their NAT entry intact they
             # continue over the direct path. Removing the entries would cut them.
@@ -155,23 +157,27 @@
     :if ($transitGood >= 5) do={
         :local n ([:len [/ip/firewall/mangle/find comment~"transit-loop" disabled]] + [:len [/ip/firewall/raw/find comment~"transit-loop" disabled]] + [:len [/ipv6/firewall/mangle/find comment~"transit-loop" disabled]] + [:len [/ipv6/firewall/raw/find comment~"transit-loop" disabled]])
         :if ($n > 0) do={
-            # raw first: steering tracked packets would create un-NATted connections.
-            # RouterOS applies the two tables up to 1s apart, hence the delay.
+            # RouterOS applies raw and mangle up to 1s apart, hence the delay.
+            # IPv4: raw first. Steering tracked packets would create un-NATted connections.
+            # IPv6: mangle first. Without NAT, untracked ACKs would reach the server directly
+            # while conntrack misses them; a fast download then outruns the TCP window that
+            # conntrack knows, and every later packet is dropped as invalid.
             /ip/firewall/raw/enable [find comment~"transit-loop"]
-            /ipv6/firewall/raw/enable [find comment~"transit-loop"]
+            /ipv6/firewall/mangle/enable [find comment~"transit-loop"]
             :delay 1s
             # A bypass stops the scheduler first. Check before and after enabling, so
             # one that arrives at any point here still ends with every rule off.
             :local stopped do={ :return ([:len [/system/scheduler/find name="transit-monitor" !disabled]] = 0) }
             :if (![$stopped]) do={
                 /ip/firewall/mangle/enable [find comment~"transit-loop"]
-                /ipv6/firewall/mangle/enable [find comment~"transit-loop"]
+                /ipv6/firewall/raw/enable [find comment~"transit-loop"]
             }
             :if ([$stopped]) do={
                 /ip/firewall/mangle/disable [find comment~"transit-loop"]
+                /ipv6/firewall/raw/disable [find comment~"transit-loop"]
+                :delay 1s
                 /ipv6/firewall/mangle/disable [find comment~"transit-loop"]
                 /ip/firewall/raw/disable [find comment~"transit-loop"]
-                /ipv6/firewall/raw/disable [find comment~"transit-loop"]
             } else={
                 :log info "[FAILSAFE] Transit box healthy - PBR loop enabled"
             }

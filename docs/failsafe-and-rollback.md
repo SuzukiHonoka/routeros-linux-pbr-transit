@@ -52,9 +52,10 @@ Always test on a single non-critical IP (or a temporary secondary IP on a test h
 /system/scheduler/disable [find name="transit-monitor"]
 /tool/netwatch/disable [find name~"^transit-(health|path4|path6)\$"]
 /ip/firewall/mangle/disable [find comment~"transit-loop"]
+/ipv6/firewall/raw/disable [find comment~"transit-loop"]
+:delay 1s
 /ipv6/firewall/mangle/disable [find comment~"transit-loop"]
 /ip/firewall/raw/disable [find comment~"transit-loop"]
-/ipv6/firewall/raw/disable [find comment~"transit-loop"]
 ```
 Do not remove the `transit-conn` connections: open connections keep their NAT entry and continue directly. Removing the entries cuts every download in progress.
 

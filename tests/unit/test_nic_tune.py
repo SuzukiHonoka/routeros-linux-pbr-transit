@@ -25,7 +25,7 @@ class NicTune(unittest.TestCase):
         target.write_text(text)
         return target
 
-    def tune(self, cpus="0-3", queues=1, irqs=(("22", "eth0"),), driver="meson8b-dwmac", broken=(), **env):
+    def tune(self, cpus="0-3", queues=1, irqs=(("22", "eth0"),), driver="meson8b-dwmac", broken=(), pause="", **env):
         self.write("sys/devices/system/cpu/online", cpus + "\n")
         for queue in range(queues):
             self.write(f"sys/class/net/eth0/queues/rx-{queue}/rps_cpus", "unset")
@@ -39,8 +39,10 @@ class NicTune(unittest.TestCase):
                 (self.root / f"proc/irq/{number}/smp_affinity").mkdir(parents=True)  # writes fail
             else:
                 self.write(f"proc/irq/{number}/smp_affinity", "unset")
+        self.write("pause", pause)
         for tool in ("ethtool", "tc"):
-            self.write(f"bin/{tool}", f'#!/bin/sh\necho "{tool} $*" >> "{self.root}/calls"\n').chmod(0o755)
+            self.write(f"bin/{tool}", f'#!/bin/sh\necho "{tool} $*" >> "{self.root}/calls"\n'
+                                      f'[ "$1" != -a ] || cat "{self.root}/pause"\n').chmod(0o755)
         self.write("calls")
         result = subprocess.run(
             ["bash", str(SCRIPT)], check=False, capture_output=True, text=True,
@@ -108,6 +110,14 @@ class NicTune(unittest.TestCase):
                 self.setUp()
                 self.tune(TRANSIT_PORT_MODE=mode)
                 self.assertEqual("ethtool -A" in self.calls, expected)
+
+    def test_link_is_not_restarted_when_pause_frames_are_on(self):
+        report = "Pause parameters for eth0:\nAutonegotiate:\ton\nRX:\t\ton\nTX:\t\t{}\nRX negotiated: on\nTX negotiated: on\n"
+        for tx, restarts in (("on", False), ("off", True)):
+            with self.subTest(tx=tx):
+                self.setUp()
+                self.tune(TRANSIT_PORT_MODE="hybrid", pause=report.format(tx))
+                self.assertEqual("ethtool -A" in self.calls, restarts)
 
     def test_rfs_is_left_alone(self):
         self.tune()
