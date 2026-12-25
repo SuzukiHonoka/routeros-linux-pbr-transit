@@ -157,9 +157,20 @@ for rx_queue in "${rx_queues[@]}"; do
     [ -e "${rx_queue}/rps_cpus" ] && set_file "$rps_mask" "${rx_queue}/rps_cpus"
 done
 
-# 4. 802.3x pause frames (pair with tx/rx-flow-control=auto on the router port)
+# 4. 802.3x pause frames (pair with tx/rx-flow-control=auto on the router port).
+#    Setting them restarts the link for seconds, which at boot breaks whatever starts
+#    at the same time (e.g. NFS mounts), so do it only when they are not on yet.
+pause_frames_on() {
+    [ "$(ethtool -a "$IFACE" 2>/dev/null | grep -cE '^(Autonegotiate|RX|TX):[[:space:]]+on$')" = 3 ]
+}
 case "$TRANSIT_PORT_MODE" in
-    hybrid | dedicated) run ethtool -A "$IFACE" autoneg on rx on tx on ;;
+    hybrid | dedicated)
+        if pause_frames_on; then
+            log "pause frames already on"
+        else
+            run ethtool -A "$IFACE" autoneg on rx on tx on
+        fi
+        ;;
     shared) log "port mode is shared: pause frames unchanged" ;;
     *) fail "unknown TRANSIT_PORT_MODE '${TRANSIT_PORT_MODE}' (use shared, hybrid or dedicated)" ;;
 esac
