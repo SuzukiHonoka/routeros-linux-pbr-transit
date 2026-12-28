@@ -95,6 +95,7 @@ flowchart LR
 │   ├── 04-optional-udp-loop.rsc     # Step 4 (Optional): Extend PBR loop to non-management UDP (QUIC, WireGuard, etc.)
 │   ├── 05-optional-short-return.rsc # Optional: loop only the first 64 KB of each connection's return traffic
 │   └── 99-emergency-bypass.rsc      # Emergency <2s fail-open bypass & cleanup commands
+├── spaceship-tproxy/                # Optional: foreign TCP + UDP through a Spaceship tunnel (TPROXY), CN traffic unchanged
 ├── tests/                           # Unit, namespace integration, and RouterOS CHR tests
 └── linux-transit/
     ├── netplan/
@@ -233,11 +234,16 @@ On single-queue ARM64 SBCs (such as Amlogic S905D `meson8b-dwmac` / `stmmac`), d
 - Do not use it with modules that inspect whole flows.
 - **Throughput gain not yet measured on real hardware.** Correctness was tested on RouterOS CHR and in a VM; see [tests](tests/README.md).
 
+### Optional: Foreign Traffic Through a Tunnel
+
+[`spaceship-tproxy/`](spaceship-tproxy/README.md) runs one [Spaceship](https://github.com/SuzukiHonoka/spaceship) client on the transit box and sends the LAN's foreign TCP and UDP traffic (IPv4 and IPv6) through it. CN traffic stays on the transit path, chosen hosts are never tunneled, and if the tunnel dies foreign traffic goes direct after about 25 s. LAN devices need no configuration.
+
 ---
 
 ## Documentation
 - [5-Layer Failsafe Policy & Emergency Rollback Runbook](docs/failsafe-and-rollback.md)
 - [Troubleshooting & Production Gotchas](docs/troubleshooting.md)
+- [Optional: Foreign Traffic Through a Spaceship Tunnel (TPROXY)](spaceship-tproxy/README.md)
 
 ## License
 MIT — see [LICENSE](LICENSE).

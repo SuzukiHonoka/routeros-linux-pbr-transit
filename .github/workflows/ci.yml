@@ -26,6 +26,11 @@ jobs:
           sudo install -m 755 linux-transit/scripts/transit-setup.sh /usr/local/sbin/pbr-transit-setup.sh
           sudo install -m 755 linux-transit/scripts/nic-tune.sh /usr/local/sbin/pbr-transit-nic-tune.sh
           systemd-analyze verify linux-transit/systemd/*.service
+          sudo install -m 755 spaceship-tproxy/scripts/*.sh /usr/local/sbin/
+          sudo install -D -m 755 /bin/true /opt/spaceship/spaceship
+          sudo useradd --system --no-create-home spaceship
+          sudo install -m 644 spaceship-tproxy/default/* /etc/default/
+          systemd-analyze verify spaceship-tproxy/systemd/*.service spaceship-tproxy/systemd/*.timer
 
   integration:
     runs-on: ubuntu-24.04

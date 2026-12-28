@@ -2,7 +2,7 @@
 
 | Suite | Runs in CI | Command |
 |---|---|---|
-| Unit: health endpoint, NIC tuning against a fake `/sys` | yes | `python3 -m unittest discover -s tests/unit` |
+| Unit: health endpoint, NIC tuning against a fake `/sys`, Spaceship TPROXY rules with stubbed tools | yes | `python3 -m unittest discover -s tests/unit` |
 | Integration: loop, NAT, fault injection, idempotency and removal in network namespaces | yes | `sudo tests/integration/run.sh` |
 | RouterOS: the real `.rsc` files on a CHR virtual router | no, needs KVM and a CHR image | `sudo tests/chr/run.sh chr-<version>.img.zip` |
 

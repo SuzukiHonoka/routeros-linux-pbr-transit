@@ -1,0 +1,32 @@
+{
+  "role": "client",
+  "server_addr": "tunnel.example.com:443",
+  "uuid": "00000000-0000-0000-0000-000000000001",
+  "tls": true,
+  "mux": 24,
+  "ipv6": true,
+  "block_ipv6_dns": false,
+  "dns": {
+    "type": "common",
+    "server": "223.5.5.5:53"
+  },
+  "log": "",
+  "listen_socks": "127.0.0.1:10818",
+  "listen_http": "127.0.0.1:10828",
+  "listen_dns": "127.0.0.1:5357",
+  "listen_tproxy": "[::]:12346",
+  "tproxy": {
+    "network": "both",
+    "max_connections": 1024,
+    "max_udp_sessions": 1024,
+    "udp_idle_timeout_seconds": 60,
+    "udp_mapping": "eim",
+    "udp_filtering": "eif",
+    "bypass_mark": 21328
+  },
+  "flow_tracker": {
+    "enabled": true,
+    "max_active": 1024,
+    "recent": 256
+  }
+}

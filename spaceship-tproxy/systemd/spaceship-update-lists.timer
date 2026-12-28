@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly update of the CN lists for Spaceship
+
+[Timer]
+OnCalendar=weekly
+RandomizedDelaySec=2h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

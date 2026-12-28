@@ -1,0 +1,38 @@
+# Install to /etc/default/spaceship-tproxy. Read by bash and by systemd:
+# keep comments on their own line, systemd makes a trailing comment part of the value.
+
+# Clients to intercept, comma-separated. Empty = leave that family alone.
+# Start with ONE device, e.g. "192.168.88.50/32" and its IPv6 address with /128.
+# Whole LAN: "192.168.88.0/24" and "2000::/3".
+CLIENTS_V4=""
+CLIENTS_V6=""
+
+# Hosts that must never use the tunnel, even if CLIENTS_* covers them, e.g. a torrent box.
+# EXCLUDE_V6_HOSTS is the last half of the IPv6 address, written as ::xxxx:xxxx:xxxx:xxxx,
+# because the first half is the provider's prefix and changes. The host must use a stable
+# address (no privacy extensions). Comma-separated.
+EXCLUDE_V4=""
+EXCLUDE_V6_HOSTS=""
+
+# Destination ports to intercept, e.g. "80, 443". Empty = all.
+PORTS=""
+# UDP source ports of services behind port forwards, e.g. "51820" for WireGuard: their packets
+# to foreign peers must keep your own address. TCP needs no such list.
+BYPASS_UDP_SPORTS=""
+
+# Spaceship server, never intercepted. Comma-separated, may be empty.
+SP_SERVER_IPS_V4=""
+SP_SERVER_IPS_V6=""
+SP_SERVER_DOMAIN=""
+
+# yes = switch the dnsmasq on this box between Spaceship and fallback DNS
+MANAGE_DNSMASQ=no
+DNSMASQ_SP_UPSTREAM="127.0.0.1#5357"
+DNSMASQ_FALLBACK_DNS="223.5.5.5 1.1.1.1"
+# Who may use the dnsmasq on this box, e.g. "192.168.88.0/24". Opens port 53 on eth0.
+DNSMASQ_CLIENTS_V4=""
+
+# dnsmasq on another host: its address. Opens DNS_PORT for it on eth0.
+# DNS_PORT must match "listen_dns" in config.json.
+DNS_CLIENT_V4=""
+DNS_PORT=5357

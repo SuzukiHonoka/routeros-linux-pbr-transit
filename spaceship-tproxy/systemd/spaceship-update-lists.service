@@ -1,0 +1,8 @@
+[Unit]
+Description=Update CN address and domain lists for Spaceship
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/spaceship-update-lists.sh

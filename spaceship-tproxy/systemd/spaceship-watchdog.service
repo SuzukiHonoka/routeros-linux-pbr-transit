@@ -1,0 +1,13 @@
+[Unit]
+Description=Remove Spaceship TPROXY rules while the tunnel is down
+After=spaceship.service
+PartOf=spaceship.service
+
+[Service]
+EnvironmentFile=/etc/default/spaceship-tproxy
+ExecStart=/usr/local/sbin/spaceship-watchdog.sh
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=spaceship.service

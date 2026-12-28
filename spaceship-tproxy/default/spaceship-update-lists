@@ -1,0 +1,12 @@
+# Install to /etc/default/spaceship-update-lists
+
+# CN address lists, needed by spaceship-tproxy.sh. Source: APNIC.
+UPDATE_CIDRS=yes
+# CN domain list for a dnsmasq on this host. Source: felixonmars/dnsmasq-china-list.
+UPDATE_DOMAINS=no
+#DOMAINS_FILE=/etc/dnsmasq.d/20-china-domains.conf
+#DOMAIN_DNS=223.5.5.5
+
+# EXTRA_V4 (space-separated) replaces the built-in list of Alibaba Cloud China blocks, which
+# are used in China but registered elsewhere. "" = none.
+#EXTRA_V4=""
