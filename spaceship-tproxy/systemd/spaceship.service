@@ -16,7 +16,9 @@ Restart=always
 RestartSec=3s
 WorkingDirectory=/opt/spaceship
 ExecStart=/opt/spaceship/spaceship -c /opt/spaceship/config.json -mgmt 127.0.0.1:19999
-# "+" runs the script as root, outside the sandbox below
+# "+" runs the script as root, outside the sandbox below.
+# dns-ports comes first, so a dnsmasq on this box is reachable even if Spaceship fails to start.
+ExecStartPre=-+/usr/local/sbin/spaceship-tproxy.sh dns-ports
 ExecStartPost=+/usr/local/sbin/spaceship-tproxy.sh add
 ExecStopPost=+/usr/local/sbin/spaceship-tproxy.sh remove
 # For 4 cores: CPU3 handles the eth0 interrupt (nic-tune.sh). Adjust or delete on other boards.

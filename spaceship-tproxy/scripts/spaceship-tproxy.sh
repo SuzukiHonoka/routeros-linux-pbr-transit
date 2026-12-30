@@ -6,6 +6,7 @@
 #   spaceship-tproxy.sh disable  remove, and stay off (also after a reboot) while Spaceship runs on
 #   spaceship-tproxy.sh enable   undo "disable", then add
 #   spaceship-tproxy.sh purge    remove, plus everything "remove" leaves in place
+#   spaceship-tproxy.sh dns-ports  open the DNS ports only, whether Spaceship runs or not
 # Settings: /etc/default/spaceship-tproxy
 set -uo pipefail
 
@@ -42,6 +43,7 @@ DNS_CLIENT_IFACE="${DNS_CLIENT_IFACE:-eth0}"
 DNS_PORT="${DNS_PORT:-5357}"
 # Clients of the dnsmasq on this box (port 53)
 DNSMASQ_CLIENTS_V4="${DNSMASQ_CLIENTS_V4:-}"
+DNSMASQ_CLIENTS_V6="${DNSMASQ_CLIENTS_V6:-}"
 FLAG="${FLAG:-/etc/spaceship-tproxy.disabled}"
 
 TABLE=spaceship_tproxy
@@ -71,6 +73,7 @@ dns_input() { # add|del
     for proto in udp tcp; do
         [ -z "$DNS_CLIENT_V4" ] || fw "$1" iptables -i "$DNS_CLIENT_IFACE" -s "$DNS_CLIENT_V4" -p "$proto" --dport "$DNS_PORT" -j ACCEPT || rc=1
         [ -z "$DNSMASQ_CLIENTS_V4" ] || fw "$1" iptables -i "$DNS_CLIENT_IFACE" -s "$DNSMASQ_CLIENTS_V4" -p "$proto" --dport 53 -j ACCEPT || rc=1
+        [ -z "$DNSMASQ_CLIENTS_V6" ] || fw "$1" ip6tables -i "$DNS_CLIENT_IFACE" -s "$DNSMASQ_CLIENTS_V6" -p "$proto" --dport 53 -j ACCEPT || rc=1
     done
     return "$rc"
 }
@@ -99,6 +102,21 @@ ready() {
 }
 
 elements() { [ -z "${1//[, ]/}" ] || echo "elements = { $1 }"; } # nft rejects an empty list
+
+# A host excluded for one family only still uses the tunnel over the other
+warn_exclusions() { # clients-name clients exclude-name exclude
+    local client
+    [ -z "${4//[, ]/}" ] || return 0
+    for client in ${2//,/ }; do
+        case "$client" in
+            */32 | */128) ;;
+            */* | *-*)
+                log "WARNING: $1 covers a range but $3 is empty: every host in it uses the tunnel"
+                return 0
+                ;;
+        esac
+    done
+}
 
 exclude_rules() {
     local host
@@ -221,18 +239,24 @@ dnsmasq_upstream() { # spaceship|fallback. Never fatal: DNS trouble must not und
 remove() {
     if loaded; then nft delete table inet "$TABLE" || log "WARNING: could not delete the nft table"; fi
     mark_input del
-    # Also when MANAGE_DNSMASQ was switched off while the file still points at Spaceship
-    if [ "$MANAGE_DNSMASQ" = yes ] || [ -e "$DNSMASQ_FILE" ]; then dnsmasq_upstream fallback; fi
     ! loaded
 }
+dnsmasq_fallback() {
+    # Also when MANAGE_DNSMASQ was switched off while the file still points at Spaceship
+    if [ "$MANAGE_DNSMASQ" = yes ] || [ -e "$DNSMASQ_FILE" ]; then dnsmasq_upstream fallback; fi
+}
 
-case "${1:-}" in add | remove | reload | enable | disable | purge) ;; *) echo "usage: $0 add|remove|reload|enable|disable|purge" >&2; exit 2 ;; esac
+case "${1:-}" in add | remove | reload | enable | disable | purge | dns-ports) ;; *) echo "usage: $0 add|remove|reload|enable|disable|purge|dns-ports" >&2; exit 2 ;; esac
 
 # systemd, the watchdog and the list updater may call this at the same time
 exec 9> "${LOCK:-/run/spaceship-tproxy.lock}" || die "cannot open the lock file"
 flock -w 60 9 || die "another run holds the lock"
 
 case "$1" in
+    dns-ports)
+        # Never fatal: this runs before Spaceship starts
+        dns_input add || log "WARNING: could not open the DNS ports"
+        ;;
     add | enable)
         dns_input add || log "WARNING: could not open the DNS ports"
         if [ "$1" = enable ]; then rm -f "$FLAG"; fi
@@ -242,18 +266,26 @@ case "$1" in
         mark_input add || die "could not add the INPUT rules"
         # Last, so nothing is redirected before the path is complete
         load_rules || die "could not load the nft rules"
+        warn_exclusions CLIENTS_V4 "$CLIENTS_V4" EXCLUDE_V4 "$EXCLUDE_V4"
+        warn_exclusions CLIENTS_V6 "$CLIENTS_V6" EXCLUDE_V6_HOSTS "$EXCLUDE_V6_HOSTS"
         [ "$MANAGE_DNSMASQ" != yes ] || dnsmasq_upstream spaceship
         log "TPROXY rules active"
         ;;
     remove)
-        remove || die "the nft table is still loaded"
+        remove
+        result=$?
+        # Even if the rules could not be deleted: Spaceship may be gone
+        dnsmasq_fallback
+        [ "$result" = 0 ] || die "the nft table is still loaded"
         log "TPROXY rules removed"
         ;;
     disable)
         touch "$FLAG" || die "cannot create $FLAG"
-        remove || die "the nft table is still loaded"
-        # Spaceship keeps running: dnsmasq goes back to its own configuration
-        if [ -e "$DNSMASQ_FILE" ]; then "$DNSMASQ_APPLY" --delete "$DNSMASQ_FILE" || log "WARNING: dnsmasq still uses $DNSMASQ_FILE"; fi
+        remove
+        result=$?
+        # Keep the file, or dnsmasq may be left without any upstream. "purge" deletes it.
+        dnsmasq_fallback
+        [ "$result" = 0 ] || die "the nft table is still loaded"
         log "TPROXY switched off"
         ;;
     reload)

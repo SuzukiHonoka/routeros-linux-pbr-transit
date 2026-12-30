@@ -130,7 +130,16 @@ sudo systemctl daemon-reload
 TPROXY works on addresses, so DNS decides whether it works at all. The router keeps port 53 out of the loop, and plain DNS to a foreign resolver may be forged on the way. Two setups:
 
 - **Your own split DNS** (tested live): CN names go to a CN resolver, foreign names to a resolver reached through a tunnel. Leave `MANAGE_DNSMASQ=no`.
-- **`dnsmasq` on this box** (tested in VMs only): set `MANAGE_DNSMASQ=yes`, `DNSMASQ_CLIENTS_V4`, `SP_SERVER_DOMAIN`, and `UPDATE_DOMAINS=yes`. Foreign names go to Spaceship's `listen_dns`, and to `DNSMASQ_FALLBACK_DNS` while the tunnel is down. Needs `dnsmasq` 2.86 or later. The router must then fail over by itself if the box dies.
+- **`dnsmasq` on this box** (tested in VMs only). Foreign names go to Spaceship's `listen_dns`, and to `DNSMASQ_FALLBACK_DNS` while the tunnel is down or TPROXY is disabled. Needs `dnsmasq` 2.86 or later.
+  1. Back up `/etc/dnsmasq.conf` and `/etc/dnsmasq.d`. Remove your own default `server=<address>` lines, or `dnsmasq` uses them next to the managed one. Also remove lists that pin names to Spaceship (`server=/<name>/127.0.0.1#5357`, e.g. a `gfwlist.conf`): foreign names go there anyway, and pinned names get no fallback. Find both:
+     ```bash
+     sudo grep -nE '^server=[^/]' /etc/dnsmasq.conf /etc/dnsmasq.d/*; sudo grep -lE '^server=/.*#5357' /etc/dnsmasq.conf /etc/dnsmasq.d/*
+     ```
+  2. Set `MANAGE_DNSMASQ=yes`, `DNSMASQ_CLIENTS_V4`, `SP_SERVER_DOMAIN`, and `UPDATE_DOMAINS=yes`. Set `DNSMASQ_CLIENTS_V6` too if DNS reaches the box over IPv6.
+  3. Run `spaceship-update-lists.sh`, then restart Spaceship.
+  4. Make the router fail over by itself if the box dies.
+
+  `purge` deletes the managed file: restore your own upstream before you uninstall.
 
 If one foreign site fails while others work, compare its DNS answer with `dig -p 5357 @127.0.0.1 <name>` on the box.
 
@@ -139,6 +148,8 @@ If one foreign site fails while others work, compare its DNS answer with `dig -p
 - They come before every client rule, so nothing can override them.
 - **A torrent client must be excluded**, or trackers see the server's address.
 - A container with its own LAN address (`macvlan`, `ipvlan`) is a separate host. Excluding its Docker host does not cover it. Containers behind the host's NAT are covered.
+- **Set both `EXCLUDE_V4` and `EXCLUDE_V6_HOSTS`.** The script warns if a client range has no exclusion for its family.
+- The IPv6 exclusion matches the last half of the address, so the host must not use privacy addresses. On the host, `ip -6 addr show temporary` must print nothing, and `sysctl net.ipv6.conf.<interface>.use_tempaddr` must be `0` for the interface it uses. Check again after changing its network card or operating system.
 - Exclude a new address **before** the host starts using it.
 - Never add a test address to a host that runs a torrent client: it may start using that address. Test from a network namespace with its own `macvlan` instead.
 - Connections already in the tunnel stay there after a host is excluded. Restart Spaceship to cut them.
@@ -161,7 +172,7 @@ In VMs with RouterOS CHR 7.25.3 also: power cut and full removal. Not tested: a 
 
 ## Known issues
 
-- **One bad tunnel connection can stall new foreign connections for up to 30 s**, because Spaceship keeps giving it new sessions until it is replaced. `"mux": 24` alone does not fix this. The results above are from a build with a Spaceship fix that is not published yet.
+- **One bad tunnel connection can stall new foreign connections for up to 30 s**, because Spaceship keeps giving it new sessions until it is replaced. `"mux": 24` alone does not fix this. The fix is on the Spaceship branch [`fix/avoid-suspected-connections`](https://github.com/SuzukiHonoka/spaceship/tree/fix/avoid-suspected-connections), not yet on its main branch. The results above are from a build with this fix.
 - Sites blocked without the tunnel are unreachable while it is down. The fallback is a direct connection, not a second tunnel.
 - Foreign services see the server's country. Remote access of media servers that detect their own public address may break; exclude such a host.
 - APNIC lists where addresses are registered, not where they are used. If a CN site shows up in `/api/connections`, add its block to `EXTRA_V4`.

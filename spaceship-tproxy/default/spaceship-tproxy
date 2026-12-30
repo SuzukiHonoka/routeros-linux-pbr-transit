@@ -10,7 +10,8 @@ CLIENTS_V6=""
 # Hosts that must never use the tunnel, even if CLIENTS_* covers them, e.g. a torrent box.
 # EXCLUDE_V6_HOSTS is the last half of the IPv6 address, written as ::xxxx:xxxx:xxxx:xxxx,
 # because the first half is the provider's prefix and changes. The host must use a stable
-# address (no privacy extensions). Comma-separated.
+# address: "ip -6 addr show temporary" on it must print nothing. Comma-separated.
+# Set both families, or the host still uses the tunnel over the other one.
 EXCLUDE_V4=""
 EXCLUDE_V6_HOSTS=""
 
@@ -30,7 +31,9 @@ MANAGE_DNSMASQ=no
 DNSMASQ_SP_UPSTREAM="127.0.0.1#5357"
 DNSMASQ_FALLBACK_DNS="223.5.5.5 1.1.1.1"
 # Who may use the dnsmasq on this box, e.g. "192.168.88.0/24". Opens port 53 on eth0.
+# IPv6 only if clients or the router send DNS to this box over IPv6.
 DNSMASQ_CLIENTS_V4=""
+DNSMASQ_CLIENTS_V6=""
 
 # dnsmasq on another host: its address. Opens DNS_PORT for it on eth0.
 # DNS_PORT must match "listen_dns" in config.json.
