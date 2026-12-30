@@ -1,6 +1,6 @@
 [Unit]
 Description=Tune NIC IRQ affinity, RPS and driver settings for PBR transit
-After=network-online.target irqbalance.service
+After=network-online.target irqbalance.service pbr-transit-fw.service nf-preface.service
 Wants=network-online.target
 
 [Service]
@@ -8,6 +8,7 @@ EnvironmentFile=-/etc/default/pbr-transit
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/pbr-transit-nic-tune.sh
+ExecStop=-/usr/local/sbin/pbr-transit-nic-tune.sh stop
 
 [Install]
 WantedBy=multi-user.target

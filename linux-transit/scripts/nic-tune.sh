@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 # NIC, IRQ/RPS and offload tuning for a single-port Linux L3 transit box.
+#   nic-tune.sh [start]   apply tuning (default)
+#   nic-tune.sh stop      drain on system shutdown and turn off pause frames
 # A setting that cannot be applied is logged and skipped, never fatal.
 # Override any variable in /etc/default/pbr-transit.
 set -uo pipefail
+
+ACTION="${1:-start}"
+case "$ACTION" in
+    start | stop) ;;
+    *) echo "usage: $0 [start|stop]" >&2; exit 2 ;;
+esac
 
 IFACE="${TRANSIT_IFACE:-eth0}"
 VLAN_LAN="${VLAN_LAN:-eth0.10}"
@@ -12,6 +20,10 @@ VLAN_WAN="${VLAN_WAN:-eth0.20}"
 # Pause frames are only enabled for hybrid and dedicated: on a shared switch they
 # can stall unrelated ports.
 TRANSIT_PORT_MODE="${TRANSIT_PORT_MODE:-shared}"
+
+# Seconds to keep forwarding after healthz stops during a graceful reboot/shutdown so
+# RouterOS transit-monitor fails open cleanly before the NIC halts (0 = skip).
+SHUTDOWN_DRAIN_SECONDS="${SHUTDOWN_DRAIN_SECONDS:-15}"
 
 # GRO/GSO off, pfifo_fast and the coalescing values below help NICs with a tiny RX
 # FIFO and no hardware TSO (stmmac/dwmac) and hurt most others.
@@ -102,6 +114,28 @@ nic_irqs() {
 if [ ! -d "${SYS}/class/net/${IFACE}" ]; then
     log "interface ${IFACE} not found, nothing to do"
     exit 1
+fi
+
+if [ "$ACTION" = stop ]; then
+    # Only act during system shutdown/reboot; a manual "systemctl restart pbr-transit-rps"
+    # must not drain or double-bounce the link.
+    if [ "$(systemctl is-system-running 2>/dev/null || true)" != stopping ]; then
+        log "stop skipped (system is not shutting down)"
+        exit 0
+    fi
+    if [ "${SHUTDOWN_DRAIN_SECONDS:-0}" -gt 0 ] 2>/dev/null; then
+        log "draining ${SHUTDOWN_DRAIN_SECONDS}s for router fail-open before halt"
+        sleep "$SHUTDOWN_DRAIN_SECONDS"
+    fi
+    # Turn off 802.3x pause frames before the kernel stops draining RX DMA, so a halting
+    # small-FIFO NIC cannot blast XOFF frames and trigger a switch-chip reset on the router.
+    case "$TRANSIT_PORT_MODE" in
+        hybrid | dedicated) run ethtool -A "$IFACE" autoneg off rx off tx off ;;
+        shared) ;;
+        *) fail "unknown TRANSIT_PORT_MODE '${TRANSIT_PORT_MODE}' (use shared, hybrid or dedicated)" ;;
+    esac
+    log "stop done, ${failed} setting(s) failed"
+    exit 0
 fi
 
 mapfile -t cpus < <(online_cpus)

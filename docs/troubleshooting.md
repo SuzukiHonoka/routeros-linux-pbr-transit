@@ -81,3 +81,11 @@ Real-world issues encountered while deploying and verifying this architecture on
 ### 15. The Loop Turns Itself Back On
 - **Root Cause:** `transit-monitor` enables every disabled rule whose comment contains `transit-loop` while the box is healthy.
 - **Fix:** Disable the `transit-monitor` scheduler, or run `routeros/99-emergency-bypass.rsc`.
+
+### 16. Rebooting the Linux Box Resets All RouterOS Switch Ports (RB5009 / Marvell `88E6393X`)
+- **Symptom:** ~5 seconds after starting a reboot on a small-FIFO ARM SBC (`meson8b-dwmac`) connected to a flow-controlled RB5009 port (`tx/rx-flow-control=auto`), every active port on `switch1` (`ether*`, `sfp-sfpplus1`) logs `link down` simultaneously for ~3 s, dropping PPPoE WAN and rotating the public IP while RouterOS itself does not reboot.
+- **Root Cause:** While the SBC kernel halts, its NIC RX DMA stops draining while the PHY is still up; because RouterOS `transit-monitor` takes ~9–12 s to fail open, the SBC blasts continuous 802.3x XOFF PAUSE frames into the RB5009 port. With `switch1` `cpu-flow-control=yes`, the congested `88E6393X` back-pressures `switch1-cpu` until the 5 s TX watchdog resets the entire switch chip.
+- **Fix (both sides):**
+  1. On RouterOS, disable switch-to-CPU flow control so one stalled port cannot back-pressure the CPU bus (port-level flow control on the transit port stays active for normal microsecond bursts):
+     `/interface/ethernet/switch/set switch1 cpu-flow-control=no`
+  2. On the Linux box, `pbr-transit-healthz.service` stops before `pbr-transit-rps.service`, whose `ExecStop` (`nic-tune.sh stop`) drains for `SHUTDOWN_DRAIN_SECONDS` (default `15`) during shutdown so RouterOS fails open first, then turns off pause frames (`ethtool -A eth0 autoneg off rx off tx off`) before halt.

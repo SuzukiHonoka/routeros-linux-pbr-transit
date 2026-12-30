@@ -1,6 +1,6 @@
 [Unit]
 Description=RouterOS Netwatch HTTP Health Endpoint (10.254.10.2:8099)
-After=network-online.target pbr-transit-fw.service nf-preface.service
+After=network-online.target pbr-transit-fw.service nf-preface.service pbr-transit-rps.service
 Wants=network-online.target
 # Keep retrying if the bind address appears late at boot
 StartLimitIntervalSec=0

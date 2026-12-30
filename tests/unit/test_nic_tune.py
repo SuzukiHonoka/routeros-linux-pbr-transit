@@ -25,7 +25,8 @@ class NicTune(unittest.TestCase):
         target.write_text(text)
         return target
 
-    def tune(self, cpus="0-3", queues=1, irqs=(("22", "eth0"),), driver="meson8b-dwmac", broken=(), pause="", **env):
+    def tune(self, cpus="0-3", queues=1, irqs=(("22", "eth0"),), driver="meson8b-dwmac", broken=(), pause="",
+             args=(), system_state="running", **env):
         self.write("sys/devices/system/cpu/online", cpus + "\n")
         for queue in range(queues):
             self.write(f"sys/class/net/eth0/queues/rx-{queue}/rps_cpus", "unset")
@@ -40,12 +41,13 @@ class NicTune(unittest.TestCase):
             else:
                 self.write(f"proc/irq/{number}/smp_affinity", "unset")
         self.write("pause", pause)
-        for tool in ("ethtool", "tc"):
+        for tool in ("ethtool", "tc", "sleep"):
             self.write(f"bin/{tool}", f'#!/bin/sh\necho "{tool} $*" >> "{self.root}/calls"\n'
                                       f'[ "$1" != -a ] || cat "{self.root}/pause"\n').chmod(0o755)
+        self.write("bin/systemctl", f'#!/bin/sh\necho "{system_state}"\n').chmod(0o755)
         self.write("calls")
         result = subprocess.run(
-            ["bash", str(SCRIPT)], check=False, capture_output=True, text=True,
+            ["bash", str(SCRIPT), *args], check=False, capture_output=True, text=True,
             env={"PATH": f"{self.root}/bin:{os.environ['PATH']}", "SYS_ROOT": f"{self.root}/sys",
                  "PROC_ROOT": f"{self.root}/proc", **env})
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -126,6 +128,20 @@ class NicTune(unittest.TestCase):
     def test_explicit_masks_win(self):
         self.tune(IRQ_CPU_MASK="2", RPS_CPU_MASK="d")
         self.assertEqual((self.affinity(22), self.rps()), ("2", "d"))
+
+    def test_stop_disables_pause_frames_and_drains_only_on_shutdown(self):
+        for mode, state, expect_pause_off, expect_drain in (
+            ("hybrid", "stopping", True, True),
+            ("dedicated", "stopping", True, True),
+            ("dedicated", "running", False, False),
+            ("shared", "stopping", False, True),
+            ("shared", "running", False, False),
+        ):
+            with self.subTest(mode=mode, state=state):
+                self.setUp()
+                self.tune(args=("stop",), system_state=state, TRANSIT_PORT_MODE=mode)
+                self.assertEqual("ethtool -A eth0 autoneg off rx off tx off" in self.calls, expect_pause_off)
+                self.assertEqual("sleep 15" in self.calls, expect_drain)
 
 
 if __name__ == "__main__":

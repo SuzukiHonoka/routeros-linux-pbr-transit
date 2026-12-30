@@ -14,14 +14,18 @@
 # 1. Transit VLAN interfaces (VLAN 10 = LAN-facing, VLAN 20 = WAN-facing)
 #    Option A (Zero rewiring): parent on "bridge" with vlan-filtering=no (works through an L2 switch).
 #    Option B (Pure off-bridge trunk): dedicate a free RouterOS port (e.g. ether6) removed
-#    from bridge, with 802.3x flow control:
+#    from bridge, with 802.3x flow control (on switched routers like RB5009, also set
+#    `/interface/ethernet/switch/set switch1 cpu-flow-control=no` so a halting transit NIC
+#    cannot back-pressure the CPU bus and reset all switch ports):
 #      /interface/bridge/port/remove [find interface=ether6]
 #      /interface/ethernet/set ether6 tx-flow-control=auto rx-flow-control=auto comment="pbr-transit-trunk"
+#      /interface/ethernet/switch/set switch1 cpu-flow-control=no
 #      (then set interface=ether6 on vlan10-transit and vlan20-transit below)
 #    Option C (Recommended when the Linux box ALSO runs L2 LAN services like mDNS/AirPlay/Samba):
 #    Keep ether6 on "bridge" as a hardware-offloaded hybrid port (pvid=1 untagged LAN +
 #    tagged VLAN 10/20 restricted strictly to bridge + ether6 — zero flooding to LAN switches!):
 #      /interface/ethernet/set ether6 tx-flow-control=auto rx-flow-control=auto comment="pbr-transit-hybrid"
+#      /interface/ethernet/switch/set switch1 cpu-flow-control=no
 #      /interface/bridge/vlan/add bridge=bridge vlan-ids=10 tagged=bridge,ether6 comment="pbr-transit: LAN-side"
 #      /interface/bridge/vlan/add bridge=bridge vlan-ids=20 tagged=bridge,ether6 comment="pbr-transit: WAN-side"
 #      /interface/bridge/set bridge vlan-filtering=yes   # one-time ~1s L2 blip, then HW-offloaded
