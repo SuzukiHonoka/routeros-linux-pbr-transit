@@ -97,17 +97,25 @@ for step in $steps; do
     fi
 done
 
-# 4. Forward between the two VLANs (Docker and host firewalls often default to DROP).
+# 4. Rewrite the source of the router's path probe, and of nothing else. Without this
+#    the probe would come back to the router with the router's own address as source
+#    and match the conntrack entry of its first pass.
+#    Before step 5: NAT is decided on the first packet, and a probe forwarded without this
+#    rule loops, which keeps its conntrack entry alive and the rule unused for good.
+fw iptables nat POSTROUTING -s "${GW_LAN_V4}/32" -d "${PATH_PROBE_V4}/32" -o "$VLAN_WAN" -j SNAT --to-source "$HOST_WAN_V4"
+fw ip6tables nat POSTROUTING -s "${GW_LAN_V6}/128" -d "${PATH_PROBE_V6}/128" -o "$VLAN_WAN" -j SNAT --to-source "$HOST_WAN_V6"
+
+# 5. Forward between the two VLANs (Docker and host firewalls often default to DROP).
 for cmd in iptables ip6tables; do
     fw "$cmd" filter FORWARD -i "$VLAN_LAN" -o "$VLAN_WAN" -j ACCEPT
     fw "$cmd" filter FORWARD -i "$VLAN_WAN" -o "$VLAN_LAN" -j ACCEPT
 done
 
-# 5. Let the router reach the health endpoint.
+# 6. Let the router reach the health endpoint.
 fw iptables filter INPUT -i "$VLAN_LAN" -s "${GW_LAN_V4}/32" -p tcp --dport "$HEALTHZ_PORT" -j ACCEPT
 
-# 6. Rewrite the source of the router's path probe, and of nothing else. Without this
-#    the probe would come back to the router with the router's own address as source
-#    and match the conntrack entry of its first pass.
-fw iptables nat POSTROUTING -s "${GW_LAN_V4}/32" -d "${PATH_PROBE_V4}/32" -o "$VLAN_WAN" -j SNAT --to-source "$HOST_WAN_V4"
-fw ip6tables nat POSTROUTING -s "${GW_LAN_V6}/128" -d "${PATH_PROBE_V6}/128" -o "$VLAN_WAN" -j SNAT --to-source "$HOST_WAN_V6"
+# 7. Drop probe entries made before the rules above existed, e.g. with a FORWARD policy of ACCEPT.
+if [ "$ACTION" = add ] && command -v conntrack > /dev/null; then
+    conntrack -D -f ipv4 -s "$GW_LAN_V4" -d "$PATH_PROBE_V4" > /dev/null 2>&1 || true
+    conntrack -D -f ipv6 -s "$GW_LAN_V6" -d "$PATH_PROBE_V6" > /dev/null 2>&1 || true
+fi

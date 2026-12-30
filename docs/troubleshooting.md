@@ -89,3 +89,8 @@ Real-world issues encountered while deploying and verifying this architecture on
   1. On RouterOS, disable switch-to-CPU flow control so one stalled port cannot back-pressure the CPU bus (port-level flow control on the transit port stays active for normal microsecond bursts):
      `/interface/ethernet/switch/set switch1 cpu-flow-control=no`
   2. On the Linux box, `pbr-transit-healthz.service` stops before `pbr-transit-rps.service`, whose `ExecStop` (`nic-tune.sh stop`) drains for `SHUTDOWN_DRAIN_SECONDS` (default `15`) during shutdown so RouterOS fails open first, then turns off pause frames (`ethtool -A eth0 autoneg off rx off tx off`) before halt.
+
+### 17. The Loop Stays Off After a Reboot Although `healthz` Returns 200
+- **Symptom:** `transit-path4` or `transit-path6` stays down. On the box, `tcpdump -ni eth0.20 icmp6` shows hundreds of probes per second from `fd10:beef:10::1`, and the probe's `SNAT` rule has 0 hits.
+- **Root Cause:** A probe was forwarded before its `SNAT` rule existed. NAT is decided on a connection's first packet. The probe then loops between router and box, which keeps that conntrack entry alive, so the rule is never used.
+- **Fix:** Use the current `transit-setup.sh`: it adds `SNAT` before it allows forwarding, and deletes stale probe entries (needs `conntrack`). By hand: `sudo conntrack -D -f ipv6 -d fd10:beef:30::1`.
